@@ -20,7 +20,8 @@ from discord.ext import commands, tasks
 from discord.ext.commands import Context
 from dotenv import load_dotenv
 
-from command_log import elapsed_ms, provider_for_log, status_for, write_command_log
+from command_log import elapsed_ms, provider_for_log, status_for, token_count, write_command_log
+from limits import BudgetConfigError, cooldown_phrase
 from database import DatabaseManager
 
 if not os.path.isfile(f"{os.path.realpath(os.path.dirname(__file__))}/config.json"):
@@ -248,6 +249,8 @@ class DiscordBot(commands.Bot):
                 latency_ms=latency,
                 error_code=None if error is None else type(error).__name__,
                 llm_provider=provider,
+                tokens_in=token_count(getattr(context, "llm_tokens_in", None)),
+                tokens_out=token_count(getattr(context, "llm_tokens_out", None)),
             )
         except Exception as exc:
             self.logger.error("interaction log failed: %s", type(exc).__name__)
@@ -279,7 +282,30 @@ class DiscordBot(commands.Bot):
         :param error: The error that has been faced.
         """
         await self._log_command(context, error)
-        if isinstance(error, commands.CommandOnCooldown):
+        if getattr(error, "rate_limited", False) and not isinstance(error, commands.CommandOnCooldown):
+            scope = getattr(error, "scope", "user")
+            wait = cooldown_phrase(float(error.retry_after))
+            if scope == "daily":
+                description = (
+                    "**Please slow down** - Today's model allowance is used up. "
+                    f"It resets in {wait}."
+                )
+            elif scope == "guild":
+                description = (
+                    "**Please slow down** - This server can use this command again "
+                    f"in {wait}."
+                )
+            else:
+                description = f"**Please slow down** - You can use this command again in {wait}."
+            embed = discord.Embed(description=description, color=0xE02B2B)
+            await context.send(embed=embed)
+        elif isinstance(error, BudgetConfigError):
+            embed = discord.Embed(
+                description="LLM_DAILY_TOKEN_BUDGET must be a positive integer.",
+                color=0xE02B2B,
+            )
+            await context.send(embed=embed)
+        elif isinstance(error, commands.CommandOnCooldown):
             minutes, seconds = divmod(error.retry_after, 60)
             hours, minutes = divmod(minutes, 60)
             hours = hours % 24

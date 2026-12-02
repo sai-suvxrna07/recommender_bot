@@ -172,3 +172,11 @@ The only login recorded in git is the Darwin run above. MovieLens paths resolve 
 Every command that Discord.py actually runs writes `interaction_logs`: the qualified command name, guild id, channel id, `latency_ms` from `time.perf_counter()` around the handler, and status `ok`, `error`, or `rate_limited`. `llm_provider` is `openai` or `gemini` only when that call starts. The log does not store the message text. `discord.log` is still the same text log. A command that answers "please register" is status `ok`.
 
 SQLite `warns` and `!!archive` are unchanged. The blacklist methods in `cogs/owner.py` are still missing. `DATABASE_URL` is not required for the process to start. Without it, the recommend cog has no catalog and command rows are not written.
+
+## 8. Limits on model calls
+
+`!!recommend` and `!!chat` share an in-memory token bucket: 5 calls per minute for one Discord account, and 20 calls per minute for one server. A direct message has no server bucket. A denial takes neither token. The reply says to slow down and how long to wait. The interaction status is `rate_limited`. The provider stays empty on that row because the HTTP call did not start.
+
+`LLM_DAILY_TOKEN_BUDGET`, when set to a positive integer, stops those two commands after the stored prompt and completion tokens for that account, from UTC midnight, reach the number. Only counts the provider returns are stored. With the variable unset there is no daily cap.
+
+OpenAI calls use a 30 second timeout. The OpenAI SDK retries a 429 twice after the first attempt. Gemini uses a 30 second timeout and retries `ResourceExhausted`, `ServiceUnavailable`, and `DeadlineExceeded` inside that same 30 seconds. YouTube, the random-fact request, and the Bitcoin price request use a 30 second timeout and retry a 429 up to three attempts. discord.py already sleeps for Discord's own `retry_after` on a 429.

@@ -1,10 +1,10 @@
 import logging
 import os
 import asyncio
+from datetime import datetime, timezone
 
 import discord
 import pandas as pd
-import requests
 from surprise import Dataset, Reader, SVD
 from discord.ext import commands
 from fuzzywuzzy import process
@@ -18,11 +18,24 @@ from db import (
     friendly_db_message,
     get_discord_user,
     insert_recommendation,
+    llm_tokens_since,
     movie_catalog,
     normalize_discord_rating,
     training_ratings,
     upsert_discord_rating,
     upsert_discord_user,
+)
+from external_calls import (
+    EXTERNAL_TIMEOUT_SECONDS,
+    OPENAI_SDK_RETRIES,
+    requests_get,
+)
+from limits import (
+    BudgetConfigError,
+    LlmRateLimit,
+    llm_limiter,
+    parse_daily_budget,
+    seconds_until_utc_midnight,
 )
 
 load_dotenv()
@@ -39,9 +52,16 @@ if not (OPENAI_API_KEY or "").strip():
         "OPENAI_API_KEY is not set. Copy .env.example to .env and set it."
     )
 
-client = OpenAI(
-    api_key=OPENAI_API_KEY,
-)
+def make_openai() -> OpenAI:
+    """30s timeout. The SDK retries a 429 twice after the first attempt."""
+    return OpenAI(
+        api_key=OPENAI_API_KEY,
+        timeout=EXTERNAL_TIMEOUT_SECONDS,
+        max_retries=OPENAI_SDK_RETRIES,
+    )
+
+
+client = make_openai()
 
 CATALOG_UNAVAILABLE = "The movie catalog is unavailable right now. Please try again in a moment."
 MODEL_NOT_LOADED = "The recommendation model is not loaded."
@@ -75,6 +95,24 @@ class Recommend(commands.Cog, name="recommend"):
         self.algo = SVD()
         self.algo.fit(data.build_full_trainset())
         self._fitted = True
+
+    async def guard_llm(self, ctx) -> None:
+        """Stop an OpenAI or Gemini call when the person, server, or daily cap is empty."""
+        try:
+            budget = parse_daily_budget(os.getenv("LLM_DAILY_TOKEN_BUDGET"))
+        except ValueError as exc:
+            raise BudgetConfigError() from exc
+        if budget is not None:
+            now = datetime.now(timezone.utc)
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            used = await llm_tokens_since(str(ctx.author.id), start)
+            if used >= budget:
+                raise LlmRateLimit(seconds_until_utc_midnight(now), "daily")
+        guild = getattr(ctx, "guild", None)
+        guild_id = None if guild is None else str(guild.id)
+        decision = llm_limiter.allow(str(ctx.author.id), guild_id)
+        if not decision.allowed:
+            raise LlmRateLimit(decision.retry_after, decision.scope)
 
     # Function to add a user to the data
     async def add_user(self, discord_user):
@@ -166,29 +204,31 @@ class Recommend(commands.Cog, name="recommend"):
             await ctx.send(MODEL_NOT_LOADED)
             return
 
+        await self.guard_llm(ctx)
         ctx.llm_provider = "openai"
-        client = OpenAI(
-            api_key=OPENAI_API_KEY,
-        )
+        client = make_openai()
 
         # Create a thread with the initial user message
-        thread = client.beta.threads.create(
+        thread = await asyncio.to_thread(
+            client.beta.threads.create,
             messages=[
                 {
                     "role": "user",
                     "content": partial_movie_name
                 }
-            ]
+            ],
         )
 
         # Start a run with the assistant
-        client.beta.threads.runs.create(
+        run = await asyncio.to_thread(
+            client.beta.threads.runs.create,
             thread_id=thread.id,
             assistant_id=OPENAI_ASSISTANT_ID,
         )
 
         # Wait for the assistant's response
         assistant_response = await self.wait_for_response(thread.id)
+        await self._record_openai_usage(ctx, client, thread.id, run.id)
 
         if not assistant_response:
             await ctx.send("No response from the assistant. Please try again later.")
@@ -225,11 +265,34 @@ class Recommend(commands.Cog, name="recommend"):
 
         await ctx.send(embed=embed)
 
+    async def _record_openai_usage(self, ctx, openai_client, thread_id: str, run_id: str) -> None:
+        """Store token counts only when the run object includes them."""
+        try:
+            finished = await asyncio.to_thread(
+                openai_client.beta.threads.runs.retrieve,
+                thread_id=thread_id,
+                run_id=run_id,
+            )
+        except Exception as exc:
+            logger.error("openai usage read failed: %s", type(exc).__name__)
+            return
+        usage = getattr(finished, "usage", None)
+        if usage is None:
+            return
+        prompt = getattr(usage, "prompt_tokens", None)
+        completion = getattr(usage, "completion_tokens", None)
+        if isinstance(prompt, int) and prompt >= 0:
+            ctx.llm_tokens_in = prompt
+        if isinstance(completion, int) and completion >= 0:
+            ctx.llm_tokens_out = completion
+
     async def wait_for_response(self, thread_id):
         """Wait for the assistant's response in the given thread."""
         for _ in range(30):  # Wait up to 30 seconds for a response
             await asyncio.sleep(1)  # Correctly await the sleep
-            messages = client.beta.threads.messages.list(thread_id=thread_id)
+            messages = await asyncio.to_thread(
+                client.beta.threads.messages.list, thread_id=thread_id
+            )
             if len(messages.data) > 1:  # Assuming the first message is the user's and the second is the assistant's
                 return messages.data[0].content  # Return the assistants content
 
@@ -264,7 +327,7 @@ class Recommend(commands.Cog, name="recommend"):
         }
 
         # Make the HTTP GET request to the YouTube Data API
-        response = requests.get(search_url, params=params)
+        response = await asyncio.to_thread(requests_get, search_url, params)
 
         # Check if the request was successful
         if response.status_code == 200:
@@ -291,6 +354,7 @@ class Recommend(commands.Cog, name="recommend"):
         if not (GEMINI_API_KEY or "").strip():
             await ctx.send("GEMINI_API_KEY is not set. Add it to .env and restart the bot.")
             return
+        await self.guard_llm(ctx)
         ctx.llm_provider = "gemini"
         genai.configure(api_key=GEMINI_API_KEY)
 
@@ -312,7 +376,33 @@ class Recommend(commands.Cog, name="recommend"):
 
         chat_session = model.start_chat(history=[])
 
-        response = chat_session.send_message(user_input)
+        from google.api_core import exceptions as google_exceptions
+        from google.api_core import retry as google_retry
+
+        gemini_retry = google_retry.Retry(
+            predicate=google_retry.if_exception_type(
+                google_exceptions.ResourceExhausted,
+                google_exceptions.ServiceUnavailable,
+                google_exceptions.DeadlineExceeded,
+            ),
+            initial=0.5,
+            maximum=8,
+            multiplier=2,
+            timeout=EXTERNAL_TIMEOUT_SECONDS,
+        )
+        response = await asyncio.to_thread(
+            chat_session.send_message,
+            user_input,
+            request_options={"timeout": EXTERNAL_TIMEOUT_SECONDS, "retry": gemini_retry},
+        )
+        usage = getattr(response, "usage_metadata", None)
+        if usage is not None:
+            prompt = getattr(usage, "prompt_token_count", None)
+            completion = getattr(usage, "candidates_token_count", None)
+            if isinstance(prompt, int) and prompt >= 0:
+                ctx.llm_tokens_in = prompt
+            if isinstance(completion, int) and completion >= 0:
+                ctx.llm_tokens_out = completion
         await ctx.send(f"{response.text}")
 
 

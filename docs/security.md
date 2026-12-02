@@ -32,7 +32,9 @@ RLS is enabled on every table in the migration.
 
 `interaction_logs.user_id` is required. The command hook inserts the Discord account into `users` before it writes a log row, and it does not fill `display_name`. `!!add_user` and the legacy load are what set `display_name`. A null display name is an account that has run a command and is not registered for recommendations. People who only ran `ping` will be Discord users in `users`. The 943 MovieLens ids stay in `movielens_ratings.movielens_user_id` and are not Discord users.
 
-`latency_ms` is `time.perf_counter()` around the handler. `error_code` is the exception class name. `llm_provider` is set only for an OpenAI or Gemini call. The qualified command name is stored (`warning add`), not the text the person typed.
+`latency_ms` is `time.perf_counter()` around the handler. `error_code` is the exception class name. `llm_provider` is set only after an OpenAI or Gemini call is allowed to start. A rate-limited row has an empty provider. The qualified command name is stored (`warning add`), not the text the person typed.
+
+The per-person and per-server buckets for `!!recommend` and `!!chat` stay in process memory. They are not a table, and they are not shared with a second process. The optional daily cap reads `tokens_in` and `tokens_out` only. It does not read the prompt.
 
 ## Ratings that do not belong in one table
 

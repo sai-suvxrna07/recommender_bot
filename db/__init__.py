@@ -821,3 +821,25 @@ async def training_ratings() -> list[tuple[str, str, float]]:
         return rows
 
     return await _write(operation)
+
+
+async def llm_tokens_since(discord_user_id: str, since: datetime) -> int:
+    """Sum stored prompt and completion tokens since ``since``. Missing counts are zero."""
+
+    async def operation(session: AsyncSession) -> int:
+        per_row = func.coalesce(InteractionLog.tokens_in, 0) + func.coalesce(
+            InteractionLog.tokens_out, 0
+        )
+        result = await session.execute(
+            select(func.coalesce(func.sum(per_row), 0))
+            .select_from(InteractionLog)
+            .join(User, User.id == InteractionLog.user_id)
+            .where(
+                User.discord_user_id == discord_user_id,
+                InteractionLog.created_at >= since,
+                InteractionLog.llm_provider.is_not(None),
+            )
+        )
+        return int(result.scalar_one())
+
+    return await _write(operation)

@@ -14,9 +14,18 @@ def status_for(error: BaseException | None) -> str:
     """Map a command outcome to the interaction_logs status check."""
     if error is None:
         return "ok"
-    if isinstance(error, commands.CommandOnCooldown):
+    if isinstance(error, commands.CommandOnCooldown) or getattr(error, "rate_limited", False):
         return "rate_limited"
     return "error"
+
+
+def token_count(value: object) -> int | None:
+    """Keep a provider's token count. Drop bools, text, and negatives."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 0:
+        return None
+    return value
 
 
 def elapsed_ms(started: float, finished: float | None = None) -> int:
@@ -49,6 +58,8 @@ async def write_command_log(
     latency_ms: int | None = None,
     error_code: str | None = None,
     llm_provider: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
 ) -> None:
     """Ensure the Discord account exists, then insert one interaction log."""
     from db import ensure_discord_user, insert_interaction_log
@@ -65,4 +76,6 @@ async def write_command_log(
         latency_ms=latency_ms,
         error_code=error_code,
         llm_provider=provider_for_log(llm_provider),
+        tokens_in=token_count(tokens_in),
+        tokens_out=token_count(tokens_out),
     )

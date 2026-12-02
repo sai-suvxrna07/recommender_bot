@@ -6,15 +6,17 @@ Description:
 Version: 6.1.0
 """
 
+import json
 import platform
 import random
 
-import aiohttp
 import discord
 import datetime
 from discord import app_commands
 from discord.ext import commands
 from discord.ext.commands import Context
+
+from external_calls import aiohttp_get
 
 
 class General(commands.Cog, name="general"):
@@ -259,26 +261,24 @@ class General(commands.Cog, name="general"):
         :param context: The hybrid command context.
         """
         # This will prevent your bot from stopping everything when doing a web request - see: https://discordpy.readthedocs.io/en/stable/faq.html#how-do-i-make-a-web-request
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                "https://api.coindesk.com/v1/bpi/currentprice/BTC.json"
-            ) as request:
-                if request.status == 200:
-                    data = await request.json(
-                        content_type="application/javascript"
-                    )  # For some reason the returned content is of type JavaScript
-                    embed = discord.Embed(
-                        title="Bitcoin price",
-                        description=f"The current price is {data['bpi']['USD']['rate']} :dollar:",
-                        color=0xBEBEFE,
-                    )
-                else:
-                    embed = discord.Embed(
-                        title="Error!",
-                        description="There is something wrong with the API, please try again later",
-                        color=0xE02B2B,
-                    )
-                await context.send(embed=embed)
+        # The price endpoint labels its body as JavaScript. json.loads reads those bytes.
+        status, _content_type, body = await aiohttp_get(
+            "https://api.coindesk.com/v1/bpi/currentprice/BTC.json"
+        )
+        if status == 200:
+            data = json.loads(body)
+            embed = discord.Embed(
+                title="Bitcoin price",
+                description=f"The current price is {data['bpi']['USD']['rate']} :dollar:",
+                color=0xBEBEFE,
+            )
+        else:
+            embed = discord.Embed(
+                title="Error!",
+                description="There is something wrong with the API, please try again later",
+                color=0xE02B2B,
+            )
+        await context.send(embed=embed)
 
     @commands.hybrid_command(name='hello', description="Greets the user based on the time of day.")
     async def hello(self, context:Context) -> None:
