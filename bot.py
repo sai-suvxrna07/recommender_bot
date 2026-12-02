@@ -12,6 +12,7 @@ import os
 import platform
 import random
 import sys
+import time
 
 import aiosqlite
 import discord
@@ -19,7 +20,16 @@ from discord.ext import commands, tasks
 from discord.ext.commands import Context
 from dotenv import load_dotenv
 
+from command_log import (
+    elapsed_ms,
+    provider_for_log,
+    status_for,
+    token_count,
+    write_command_log,
+)
 from database import DatabaseManager
+from db import HEARTBEAT_INTERVAL_SECONDS
+from limits import BudgetConfigError, cooldown_phrase
 
 if not os.path.isfile(f"{os.path.realpath(os.path.dirname(__file__))}/config.json"):
     sys.exit("'config.json' not found! Please add it and try again.")
@@ -140,6 +150,8 @@ class DiscordBot(commands.Bot):
         self.logger = logger
         self.config = config
         self.database = None
+        self._command_started: dict[int, float] = {}
+        self._health_runner = None
 
     async def init_db(self) -> None:
         async with aiosqlite.connect(
@@ -150,6 +162,20 @@ class DiscordBot(commands.Bot):
             ) as file:
                 await db.executescript(file.read())
             await db.commit()
+
+    async def close(self) -> None:
+        from db import shutdown
+
+        if self.heartbeat_task.is_running():
+            self.heartbeat_task.cancel()
+        runner = self._health_runner
+        self._health_runner = None
+        try:
+            if runner is not None:
+                await runner.cleanup()
+            await shutdown()
+        finally:
+            await super().close()
 
     async def load_cogs(self) -> None:
         """
@@ -175,6 +201,50 @@ class DiscordBot(commands.Bot):
         statuses = ["with you!", "with Thanos!", "with humans!"]
         await self.change_presence(activity=discord.Game(random.choice(statuses)))
 
+    @tasks.loop(seconds=HEARTBEAT_INTERVAL_SECONDS)
+    async def heartbeat_task(self) -> None:
+        """Insert one heartbeats row. The interval is HEARTBEAT_INTERVAL_SECONDS."""
+        from db import insert_heartbeat
+
+        try:
+            await insert_heartbeat()
+        except Exception as exc:
+            self.logger.error("heartbeat failed: %s", type(exc).__name__)
+
+    @heartbeat_task.before_loop
+    async def before_heartbeat_task(self) -> None:
+        await self.wait_until_ready()
+
+    async def _start_health(self) -> None:
+        """GET /health on 127.0.0.1 when HEALTH_PORT is set. The body is status only."""
+        raw = (os.getenv("HEALTH_PORT") or "").strip()
+        if not raw:
+            return
+        try:
+            port = int(raw)
+        except ValueError:
+            self.logger.error("HEALTH_PORT is not an integer")
+            return
+        if port < 1 or port > 65535:
+            self.logger.error("HEALTH_PORT is outside 1-65535")
+            return
+        from aiohttp import web
+
+        async def health(_request: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        app = web.Application()
+        app.router.add_get("/health", health)
+        runner = web.AppRunner(app)
+        try:
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", port).start()
+        except Exception as exc:
+            self.logger.error("health server failed: %s", type(exc).__name__)
+            await runner.cleanup()
+            return
+        self._health_runner = runner
+
     @status_task.before_loop
     async def before_status_task(self) -> None:
         """
@@ -196,6 +266,15 @@ class DiscordBot(commands.Bot):
         await self.init_db()
         await self.load_cogs()
         self.status_task.start()
+        if (os.getenv("DATABASE_URL") or "").strip():
+            from db import insert_heartbeat
+
+            try:
+                await insert_heartbeat()
+            except Exception as exc:
+                self.logger.error("heartbeat failed: %s", type(exc).__name__)
+            self.heartbeat_task.start()
+        await self._start_health()
         self.database = DatabaseManager(
             connection=await aiosqlite.connect(
                 f"{os.path.realpath(os.path.dirname(__file__))}/database/database.db"
@@ -204,7 +283,7 @@ class DiscordBot(commands.Bot):
 
     async def on_ready(self):
         for guild in self.guilds:
-            print(f'{self.user} is now running on server {guild.name}!')
+            print(f"{self.user} is now running on server {guild.name}!")
 
     async def on_message(self, message: discord.Message) -> None:
         """
@@ -215,6 +294,36 @@ class DiscordBot(commands.Bot):
         if message.author == self.user or message.author.bot:
             return
         await self.process_commands(message)
+
+    async def on_command(self, context: Context) -> None:
+        """Remember when this command started so the log can store latency_ms."""
+        self._command_started[id(context)] = time.perf_counter()
+
+    async def _log_command(self, context: Context, error: Exception | None) -> None:
+        """Write one interaction_logs row. A database failure does not change the reply."""
+        if context.command is None:
+            return
+        started = self._command_started.pop(id(context), None)
+        latency = None if started is None else elapsed_ms(started)
+        provider = provider_for_log(getattr(context, "llm_provider", None))
+        try:
+            await write_command_log(
+                discord_user_id=str(context.author.id),
+                command=context.command.qualified_name,
+                status=status_for(error),
+                guild_id=None if context.guild is None else str(context.guild.id),
+                channel_id=None
+                if getattr(context, "channel", None) is None
+                else str(context.channel.id),
+                latency_ms=latency,
+                error_code=None if error is None else type(error).__name__,
+                llm_provider=provider,
+                tokens_in=token_count(getattr(context, "llm_tokens_in", None)),
+                tokens_out=token_count(getattr(context, "llm_tokens_out", None)),
+                llm_latency_ms=token_count(getattr(context, "llm_latency_ms", None)),
+            )
+        except Exception as exc:
+            self.logger.error("interaction log failed: %s", type(exc).__name__)
 
     async def on_command_completion(self, context: Context) -> None:
         """
@@ -233,6 +342,7 @@ class DiscordBot(commands.Bot):
             self.logger.info(
                 f"Executed {executed_command} command by {context.author} (ID: {context.author.id}) in DMs"
             )
+        await self._log_command(context, None)
 
     async def on_command_error(self, context: Context, error) -> None:
         """
@@ -241,7 +351,35 @@ class DiscordBot(commands.Bot):
         :param context: The context of the normal command that failed executing.
         :param error: The error that has been faced.
         """
-        if isinstance(error, commands.CommandOnCooldown):
+        await self._log_command(context, error)
+        if getattr(error, "rate_limited", False) and not isinstance(
+            error, commands.CommandOnCooldown
+        ):
+            scope = getattr(error, "scope", "user")
+            wait = cooldown_phrase(float(error.retry_after))
+            if scope == "daily":
+                description = (
+                    "**Please slow down** - Today's model allowance is used up. "
+                    f"It resets in {wait}."
+                )
+            elif scope == "guild":
+                description = (
+                    "**Please slow down** - This server can use this command again "
+                    f"in {wait}."
+                )
+            else:
+                description = (
+                    f"**Please slow down** - You can use this command again in {wait}."
+                )
+            embed = discord.Embed(description=description, color=0xE02B2B)
+            await context.send(embed=embed)
+        elif isinstance(error, BudgetConfigError):
+            embed = discord.Embed(
+                description="LLM_DAILY_TOKEN_BUDGET must be a positive integer.",
+                color=0xE02B2B,
+            )
+            await context.send(embed=embed)
+        elif isinstance(error, commands.CommandOnCooldown):
             minutes, seconds = divmod(error.retry_after, 60)
             hours, minutes = divmod(minutes, 60)
             hours = hours % 24
@@ -291,7 +429,34 @@ class DiscordBot(commands.Bot):
             raise error
 
 
-load_dotenv()
+# Names that must be set before the process logs in. DATABASE_URL is read
+# when a command is logged or the recommend cog loads its catalog.
+# YOUTUBE_API_KEY is checked when !!trailer runs.
+REQUIRED_ENV = (
+    "DISCORD_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_ASSISTANT_ID",
+    "GEMINI_API_KEY",
+)
 
-bot = DiscordBot()
-bot.run(os.getenv("DISCORD_TOKEN"))
+
+def missing_required_env() -> list[str]:
+    """Return required variable names that are unset or blank."""
+    return [name for name in REQUIRED_ENV if not (os.getenv(name) or "").strip()]
+
+
+def main() -> None:
+    load_dotenv()
+    missing = missing_required_env()
+    if missing:
+        sys.exit(
+            "Missing required environment variables: "
+            + ", ".join(missing)
+            + ". Copy .env.example to .env and set them."
+        )
+    bot = DiscordBot()
+    bot.run(os.environ["DISCORD_TOKEN"])
+
+
+if __name__ == "__main__":
+    main()

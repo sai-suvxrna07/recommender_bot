@@ -1,0 +1,14 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+extend-exclude = ["ml-100k"]
+
+[tool.ruff.lint]
+# Pyflakes, pycodestyle, and isort. Line length is the formatter's job.
+select = ["E", "F", "I"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# These scripts put the repo root on sys.path before importing the package.
+"scripts/load_movielens.py" = ["E402"]
+"scripts/migrate_legacy.py" = ["E402"]

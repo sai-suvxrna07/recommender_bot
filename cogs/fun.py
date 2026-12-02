@@ -1,4 +1,4 @@
-""""
+""" "
 Copyright © Krypton 2019-2023 - https://github.com/kkrypt0nn (https://krypton.ninja)
 Description:
 🐍 A simple template to start to code your own and personalized discord bot in Python programming language.
@@ -6,14 +6,17 @@ Description:
 Version: 6.1.0
 """
 
-import random
-
-import aiohttp
-import discord
+import json
 import math
+import random
+from datetime import datetime
+
+import discord
 from discord.ext import commands
 from discord.ext.commands import Context
-from datetime import datetime
+
+from external_calls import aiohttp_get
+
 
 class Choice(discord.ui.View):
     def __init__(self) -> None:
@@ -106,20 +109,19 @@ class Fun(commands.Cog, name="fun"):
         :param context: The hybrid command context.
         """
         # This will prevent your bot from stopping everything when doing a web request - see: https://discordpy.readthedocs.io/en/stable/faq.html#how-do-i-make-a-web-request
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                "https://uselessfacts.jsph.pl/random.json?language=en"
-            ) as request:
-                if request.status == 200:
-                    data = await request.json()
-                    embed = discord.Embed(description=data["text"], color=0xD75BF4)
-                else:
-                    embed = discord.Embed(
-                        title="Error!",
-                        description="There is something wrong with the API, please try again later",
-                        color=0xE02B2B,
-                    )
-                await context.send(embed=embed)
+        status, _content_type, body = await aiohttp_get(
+            "https://uselessfacts.jsph.pl/random.json?language=en"
+        )
+        if status == 200:
+            data = json.loads(body)
+            embed = discord.Embed(description=data["text"], color=0xD75BF4)
+        else:
+            embed = discord.Embed(
+                title="Error!",
+                description="There is something wrong with the API, please try again later",
+                color=0xE02B2B,
+            )
+        await context.send(embed=embed)
 
     @commands.hybrid_command(
         name="coinflip", description="Make a coin flip, but give your bet before."
@@ -163,40 +165,54 @@ class Fun(commands.Cog, name="fun"):
     async def age(self, context: Context, birthdate: str) -> None:
         birthdate = datetime.strptime(birthdate, "%d-%m-%Y")
         today = datetime.today()
-        age = ((today - birthdate).days / 365)
+        age = (today - birthdate).days / 365
         await context.send(f"You are {int(age)} years old!")
 
-    @commands.hybrid_command(name="centimeters", description="converts inches to centimeters")
+    @commands.hybrid_command(
+        name="centimeters", description="converts inches to centimeters"
+    )
     async def centimeters(self, context: Context, inches: float):
-        centimeters = (inches * 2.54)
+        centimeters = inches * 2.54
         await context.send(f"that is {float(centimeters)} centimeters")
 
-    @commands.hybrid_command(name='temperature', description="Converts degree fahrenheit to degree celsius.")
+    @commands.hybrid_command(
+        name="temperature", description="Converts degree fahrenheit to degree celsius."
+    )
     async def temperature(self, context: Context, fahrenheit: float) -> None:
         celsius = (fahrenheit - 32) * 5 / 9
-        await context.send(f'{fahrenheit} degree F is {celsius} degree celsius.')
+        await context.send(f"{fahrenheit} degree F is {celsius} degree celsius.")
 
-    @commands.hybrid_command(name='calculator', description="Calculates the answer to the expression.")
+    @commands.hybrid_command(
+        name="calculator", description="Calculates the answer to the expression."
+    )
     async def calculator(self, context: Context, num: str) -> None:
-        formatted_string = num.replace(' ', '')
+        formatted_string = num.replace(" ", "")
         sum1 = eval(formatted_string)
         rounded_num = math.ceil(sum1)
-        await context.send(f"The final answer for the expression is: {int(rounded_num)}!")
+        await context.send(
+            f"The final answer for the expression is: {int(rounded_num)}!"
+        )
 
     def caesar_cipher(self, message: str, shift: int, decrypt: bool):
         # if decrypt == False, the function is used for encryption
         # if decrypt == True, the function is used for decryption
-        if decrypt == True:
+        if decrypt:
             shift = -shift
-        return ''.join(chr((ord(char) - 97 + shift) % 26 + 97) if char.isalpha() else char for char in
-                       message.lower())
+        return "".join(
+            chr((ord(char) - 97 + shift) % 26 + 97) if char.isalpha() else char
+            for char in message.lower()
+        )
 
-    @commands.hybrid_command(name='encrypt', description="Calculates the answer to the expression.")
+    @commands.hybrid_command(
+        name="encrypt", description="Calculates the answer to the expression."
+    )
     async def encrypt(self, context: Context, message: str, shift: int) -> None:
         encrypt = self.caesar_cipher(message, shift, decrypt=False)
         await context.send(f"The encrypted code is {encrypt}!")
 
-    @commands.hybrid_command(name='decrypt', description="Calculates the answer to the expression.")
+    @commands.hybrid_command(
+        name="decrypt", description="Calculates the answer to the expression."
+    )
     async def decrypt(self, context: Context, message: str, shift: int) -> None:
         decrypt = self.caesar_cipher(message, shift, decrypt=True)
         await context.send(f"The original was {decrypt}!")
