@@ -291,7 +291,33 @@ class DiscordBot(commands.Bot):
             raise error
 
 
-load_dotenv()
+# Names that must be set before the process logs in. Database URLs are not
+# read yet. YOUTUBE_API_KEY is checked when !!trailer runs.
+REQUIRED_ENV = (
+    "DISCORD_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_ASSISTANT_ID",
+    "GEMINI_API_KEY",
+)
 
-bot = DiscordBot()
-bot.run(os.getenv("DISCORD_TOKEN"))
+
+def missing_required_env() -> list[str]:
+    """Return required variable names that are unset or blank."""
+    return [name for name in REQUIRED_ENV if not (os.getenv(name) or "").strip()]
+
+
+def main() -> None:
+    load_dotenv()
+    missing = missing_required_env()
+    if missing:
+        sys.exit(
+            "Missing required environment variables: "
+            + ", ".join(missing)
+            + ". Copy .env.example to .env and set them."
+        )
+    bot = DiscordBot()
+    bot.run(os.environ["DISCORD_TOKEN"])
+
+
+if __name__ == "__main__":
+    main()

@@ -13,7 +13,7 @@ Dependency pins in `requirements.txt` and `environment.yaml`:
 | Piece | Pin in the repo | What a real run recorded |
 | --- | --- | --- |
 | Python | `environment.yaml` pins `python=3.12.0` | Committed `discord.log` reports Python 3.12.9 on Darwin 25.4.0 |
-| discord.py | `discord-py==2.3.2` | That same log reports discord.py API version 2.5.2 |
+| discord.py | `discord-py==2.5.2` (chosen 1 December 2026; the file previously pinned 2.3.2) | That same log reports discord.py API version 2.5.2 |
 | Conda env name | `environment.yaml` name is `discord_bot` | README says `conda activate recommender_discord_bot` |
 
 `requests` and `google-generativeai` are imported by `cogs/recommend.py` and are absent from both `requirements.txt` and `environment.yaml`.
@@ -145,12 +145,12 @@ MovieLens contributes 943 baseline users in `u.user`. Those are GroupLens resear
 
 ## 5. Why a checkout does not boot the bot by itself
 
-The process leaves `bot.run` only when `DISCORD_TOKEN` is a string. Importing `cogs/recommend.py` requires `OPEN_AI_TOKEN` to construct the OpenAI client. `!!chat` requires `GENAI_API_KEY` at call time (`KeyError` if it is absent). `!!trailer` sends `YOUTUBE_API_KEY` as-is. `!!recommend` also needs `OPEN_AI_ASSISTANT_ID`.
+Startup requires `DISCORD_TOKEN`, `OPENAI_API_KEY`, `OPENAI_ASSISTANT_ID`, and `GEMINI_API_KEY` (renamed from `OPEN_AI_TOKEN`, `OPEN_AI_ASSISTANT_ID`, and `GENAI_API_KEY`). `!!trailer` reads `YOUTUBE_API_KEY` when that command runs. `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_KEY` are in `.env.example` and are not read yet.
 
 The only login recorded in git is the Darwin run above. MovieLens paths resolve from the working directory, so starting the process outside the repo root makes `ml-100k/u.data` miss even when the token is set.
 
-## Questions before any schema work
+## Decisions (1 December 2026)
 
-1. The Discord row and the four extra ratings use MovieLens user id `1`, while today's `add_user` would assign `944`. Was that row written by an older script, or by hand?
-2. The Mac log ran discord.py 2.5.2. The repo pins 2.3.2. Which version should the migration target?
-3. Line 100000 of `u.data` is malformed in git. Should a later load treat the original 100,000 GroupLens rows as the baseline and keep the four timestamp-`0` rows separate, and should line 100000 be repaired from a fresh GroupLens copy?
+1. The extra `u.user` row and the four timestamp-`0` ratings came from an older script. Today's `add_user` is not the writer of user id `1`.
+2. The migration targets discord.py 2.5.2, the version recorded in the Darwin log. `requirements.txt` and `environment.yaml` pin that version.
+3. A later MovieLens load keeps the original GroupLens rows as the baseline, stores the four timestamp-`0` ratings apart from those baseline users, and repairs line 100000 of `u.data` from a fresh GroupLens copy.

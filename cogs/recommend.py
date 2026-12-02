@@ -12,12 +12,18 @@ import google.generativeai as genai
 
 load_dotenv()
 
-OPEN_AI_API_KEY = os.getenv('OPEN_AI_TOKEN')
-OPEN_AI_ASSISTANTS_ID = os.getenv('OPEN_AI_ASSISTANT_ID')
-YOUTUBE_API_KEY = os.getenv('YOUTUBE_API_KEY')  # Ensure to set this in your .env file
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_ASSISTANT_ID = os.getenv("OPENAI_ASSISTANT_ID")
+YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+if not (OPENAI_API_KEY or "").strip():
+    raise RuntimeError(
+        "OPENAI_API_KEY is not set. Copy .env.example to .env and set it."
+    )
 
 client = OpenAI(
-    api_key=OPEN_AI_API_KEY,
+    api_key=OPENAI_API_KEY,
 )
 
 # Main recommend COG class
@@ -148,7 +154,7 @@ class Recommend(commands.Cog, name="recommend"):
         user_id = self.username_mapping[discord_username]
 
         client = OpenAI(
-            api_key=OPEN_AI_API_KEY,
+            api_key=OPENAI_API_KEY,
         )
 
         # Create a thread with the initial user message
@@ -164,7 +170,7 @@ class Recommend(commands.Cog, name="recommend"):
         # Start a run with the assistant
         run = client.beta.threads.runs.create(
             thread_id=thread.id,
-            assistant_id=OPEN_AI_ASSISTANTS_ID,
+            assistant_id=OPENAI_ASSISTANT_ID,
         )
 
         # Wait for the assistant's response
@@ -217,6 +223,10 @@ class Recommend(commands.Cog, name="recommend"):
             await ctx.send("No close match found for the movie title. Please try again.")
             return
 
+        if not (YOUTUBE_API_KEY or "").strip():
+            await ctx.send("YOUTUBE_API_KEY is not set. Add it to .env and restart the bot.")
+            return
+
         movie_title = closest_match[0]
         search_url = "https://www.googleapis.com/youtube/v3/search"
 
@@ -253,8 +263,10 @@ class Recommend(commands.Cog, name="recommend"):
         description="Talk with Google Gemini itself to receive a more tailored movie recommendation experience. (Use Quotes!!!)",
     )
     async def chat(self, ctx: commands.Context, user_input: str):
-        genai.configure(api_key=os.environ["GENAI_API_KEY"])
-        print("GENAI_API_KEY:", os.getenv("GENAI_API_KEY"))
+        if not (GEMINI_API_KEY or "").strip():
+            await ctx.send("GEMINI_API_KEY is not set. Add it to .env and restart the bot.")
+            return
+        genai.configure(api_key=GEMINI_API_KEY)
 
         # Create the model
         generation_config = {

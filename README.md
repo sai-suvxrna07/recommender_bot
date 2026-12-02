@@ -55,13 +55,13 @@ Here is an explanation of what everything is:
 
 ### `.env` file
 
-To set up the token you will have to either make use of the [`.env.example`](.env.example) file, either copy or rename it to `.env` and replace `YOUR_BOT_TOKEN_HERE` with your bot's token.
+Copy [`.env.example`](.env.example) to `.env` and set the values. The bot refuses to start if `DISCORD_TOKEN`, `OPENAI_API_KEY`, `OPENAI_ASSISTANT_ID`, or `GEMINI_API_KEY` is missing. `YOUTUBE_API_KEY` is read only by `!!trailer`. `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_KEY` are listed for the database step and are not read yet.
 
-Alternatively you can simply create an environment variable named `TOKEN`.
+If an older `.env` uses `OPEN_AI_TOKEN`, `OPEN_AI_ASSISTANT_ID`, or `GENAI_API_KEY`, rename them to `OPENAI_API_KEY`, `OPENAI_ASSISTANT_ID`, and `GEMINI_API_KEY`.
 
 ## How to start
 
-Make sure to first go into the recommend.py file and add your OpenAI assistant information and your OpenAI API token into the start of the file where the input is requested.
+Set those variables in `.env`. Do not paste keys into `cogs/recommend.py`.
 
 To start the bot you simply need to launch, either your terminal (Linux, Mac & Windows), or your Command Prompt (
 Windows)
