@@ -87,9 +87,11 @@ jobs:
       - name: Apply the migration
         run: |
           psql "$RECOMMENDER_TEST_ADMIN_URL" -c "create database recommender_ci;"
-          psql "postgresql://postgres:postgres@127.0.0.1:5432/recommender_ci" \
-            -v ON_ERROR_STOP=1 \
-            -f supabase/migrations/0001_init.sql
+          for migration in supabase/migrations/*.sql; do
+            psql "postgresql://postgres:postgres@127.0.0.1:5432/recommender_ci" \
+              -v ON_ERROR_STOP=1 \
+              -f "$migration"
+          done
 
       - name: Pytest
         shell: bash -el {0}

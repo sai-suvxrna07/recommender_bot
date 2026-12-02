@@ -119,6 +119,18 @@ The catalog is movies from 1997–1998 and earlier. A title that is not in Movie
 
 Other cogs are still loaded: `fun` (`randomfact`, `coinflip`, `rps`, and the converters), `general` (`help`, `ping`, `bitcoin`, and the info commands), `moderation` (`kick`, `ban`, `warning`, `purge`, `archive`), and `owner`. `warning` still uses SQLite. `blacklist` calls methods that are not defined, so those commands raise `AttributeError` if they run. `!!archive` writes a channel log file, uploads it, and deletes the file.
 
+## Metrics
+
+```bash
+python -m scripts.metrics_report \
+  --start 2026-12-01T00:00:00-05:00 \
+  --end 2026-12-02T00:00:00-05:00
+```
+
+The script reads Postgres and prints Discord accounts that ran a command in that range, separately from MovieLens baseline users. Command latency uses `latency_ms`. Model-call latency uses `llm_latency_ms` only. A missing value is printed as not available. Pass `--coverage-xml` with a coverage artifact to print that file's line rate.
+
+When `DATABASE_URL` is set, the bot inserts a `heartbeats` row at startup and every 300 seconds. Uptime is not printed until at least two of those rows exist. `HEALTH_PORT` serves `GET /health` on `127.0.0.1` only. No external monitor is configured.
+
 ## Tests and CI
 
 ```bash

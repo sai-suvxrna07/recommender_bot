@@ -25,7 +25,16 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import TypeVar
 
 from dotenv import load_dotenv
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, Text, func, select
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    Text,
+    func,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import make_url
@@ -59,6 +68,7 @@ MAX_OVERFLOW = 5
 POOL_TIMEOUT_SECONDS = 30
 DB_ATTEMPTS = 3
 TRANSACTION_POOLER_PORT = 6543
+HEARTBEAT_INTERVAL_SECONDS = 300
 
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
@@ -171,6 +181,16 @@ class InteractionLog(Base):
     llm_provider: Mapped[str | None] = mapped_column(Text)
     tokens_in: Mapped[int | None] = mapped_column(Integer)
     tokens_out: Mapped[int | None] = mapped_column(Integer)
+    llm_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Heartbeat(Base):
+    __tablename__ = "heartbeats"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -579,6 +599,8 @@ async def insert_interaction_log(
     llm_provider: str | None = None,
     tokens_in: int | None = None,
     tokens_out: int | None = None,
+    llm_latency_ms: int | None = None,
+    created_at: datetime | None = None,
 ) -> uuid.UUID:
     async def operation(session: AsyncSession) -> uuid.UUID:
         row = InteractionLog(
@@ -592,10 +614,167 @@ async def insert_interaction_log(
             llm_provider=llm_provider,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
+            llm_latency_ms=llm_latency_ms,
         )
+        if created_at is not None:
+            row.created_at = created_at
         session.add(row)
         await session.flush()
         return row.id
+
+    return await _write(operation)
+
+
+async def insert_heartbeat(created_at: datetime | None = None) -> uuid.UUID:
+    """One row meaning the process was alive. The row has no user or command."""
+
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        row = Heartbeat()
+        if created_at is not None:
+            row.created_at = created_at
+        session.add(row)
+        await session.flush()
+        return row.id
+
+    return await _write(operation)
+
+
+def _float_or_none(value: object) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+async def fetch_activity(start: datetime, end: datetime) -> dict[str, object]:
+    """Counts and percentiles for [start, end). MovieLens users are a separate query."""
+
+    async def operation(session: AsyncSession) -> dict[str, object]:
+        bounds = {"start": start, "end": end}
+        overall = (
+            await session.execute(
+                text(
+                    """
+                    select
+                      count(*)::int as commands,
+                      count(distinct user_id)::int as discord_users,
+                      count(*) filter (where status = 'error')::int as errors,
+                      count(*) filter (where status = 'rate_limited')::int as rate_limited,
+                      count(latency_ms)::int as latency_rows,
+                      percentile_cont(0.5) within group (order by latency_ms) as p50,
+                      percentile_cont(0.95) within group (order by latency_ms) as p95,
+                      percentile_cont(0.99) within group (order by latency_ms) as p99
+                    from interaction_logs
+                    where created_at >= :start and created_at < :end
+                    """
+                ),
+                bounds,
+            )
+        ).one()
+        by_command = (
+            await session.execute(
+                text(
+                    """
+                    select
+                      command,
+                      count(*)::int as commands,
+                      count(latency_ms)::int as latency_rows,
+                      percentile_cont(0.5) within group (order by latency_ms) as p50,
+                      percentile_cont(0.95) within group (order by latency_ms) as p95,
+                      percentile_cont(0.99) within group (order by latency_ms) as p99
+                    from interaction_logs
+                    where created_at >= :start and created_at < :end
+                    group by command
+                    order by command
+                    """
+                ),
+                bounds,
+            )
+        ).all()
+        llm = (
+            await session.execute(
+                text(
+                    """
+                    select
+                      count(*)::int as calls,
+                      count(llm_latency_ms)::int as latency_rows,
+                      percentile_cont(0.5) within group (order by llm_latency_ms) as p50,
+                      percentile_cont(0.95) within group (order by llm_latency_ms) as p95,
+                      percentile_cont(0.99) within group (order by llm_latency_ms) as p99
+                    from interaction_logs
+                    where created_at >= :start and created_at < :end
+                      and llm_provider is not null
+                    """
+                ),
+                bounds,
+            )
+        ).one()
+        baseline = (
+            await session.execute(
+                text(
+                    """
+                    select
+                      count(distinct movielens_user_id)::int as users,
+                      count(*)::int as ratings
+                    from movielens_ratings
+                    """
+                )
+            )
+        ).one()
+        registered = (
+            await session.execute(
+                text(
+                    """
+                    select count(*)::int as users
+                    from users
+                    where display_name is not null
+                    """
+                )
+            )
+        ).one()
+        beats = (
+            await session.execute(
+                text(
+                    """
+                    select count(*)::int as beats, min(created_at) as first_at, max(created_at) as last_at
+                    from heartbeats
+                    where created_at >= :start and created_at < :end
+                    """
+                ),
+                bounds,
+            )
+        ).one()
+        return {
+            "commands": int(overall.commands),
+            "discord_users": int(overall.discord_users),
+            "errors": int(overall.errors),
+            "rate_limited": int(overall.rate_limited),
+            "latency_rows": int(overall.latency_rows),
+            "p50": _float_or_none(overall.p50),
+            "p95": _float_or_none(overall.p95),
+            "p99": _float_or_none(overall.p99),
+            "by_command": [
+                {
+                    "command": row.command,
+                    "commands": int(row.commands),
+                    "latency_rows": int(row.latency_rows),
+                    "p50": _float_or_none(row.p50),
+                    "p95": _float_or_none(row.p95),
+                    "p99": _float_or_none(row.p99),
+                }
+                for row in by_command
+            ],
+            "llm_calls": int(llm.calls),
+            "llm_latency_rows": int(llm.latency_rows),
+            "llm_p50": _float_or_none(llm.p50),
+            "llm_p95": _float_or_none(llm.p95),
+            "llm_p99": _float_or_none(llm.p99),
+            "movielens_users": int(baseline.users),
+            "movielens_ratings": int(baseline.ratings),
+            "registered_discord_users": int(registered.users),
+            "heartbeats": int(beats.beats),
+            "heartbeat_first": beats.first_at,
+            "heartbeat_last": beats.last_at,
+        }
 
     return await _write(operation)
 

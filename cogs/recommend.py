@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import time
 from datetime import datetime, timezone
 
 import discord
@@ -12,6 +13,7 @@ from fuzzywuzzy import process
 from openai import OpenAI
 from surprise import SVD, Dataset, Reader
 
+from command_log import elapsed_ms
 from db import (
     discord_model_user,
     discord_user_is_registered,
@@ -216,22 +218,26 @@ class Recommend(commands.Cog, name="recommend"):
         ctx.llm_provider = "openai"
         client = make_openai()
 
-        # Create a thread with the initial user message
-        thread = await asyncio.to_thread(
-            client.beta.threads.create,
-            messages=[{"role": "user", "content": partial_movie_name}],
-        )
+        llm_started = time.perf_counter()
+        try:
+            # Create a thread with the initial user message
+            thread = await asyncio.to_thread(
+                client.beta.threads.create,
+                messages=[{"role": "user", "content": partial_movie_name}],
+            )
 
-        # Start a run with the assistant
-        run = await asyncio.to_thread(
-            client.beta.threads.runs.create,
-            thread_id=thread.id,
-            assistant_id=OPENAI_ASSISTANT_ID,
-        )
+            # Start a run with the assistant
+            run = await asyncio.to_thread(
+                client.beta.threads.runs.create,
+                thread_id=thread.id,
+                assistant_id=OPENAI_ASSISTANT_ID,
+            )
 
-        # Wait for the assistant's response
-        assistant_response = await self.wait_for_response(thread.id)
-        await self._record_openai_usage(ctx, client, thread.id, run.id)
+            # Wait for the assistant's response
+            assistant_response = await self.wait_for_response(thread.id)
+            await self._record_openai_usage(ctx, client, thread.id, run.id)
+        finally:
+            ctx.llm_latency_ms = elapsed_ms(llm_started)
 
         if not assistant_response:
             await ctx.send("No response from the assistant. Please try again later.")
@@ -412,22 +418,26 @@ class Recommend(commands.Cog, name="recommend"):
             multiplier=2,
             timeout=EXTERNAL_TIMEOUT_SECONDS,
         )
-        response = await asyncio.to_thread(
-            chat_session.send_message,
-            user_input,
-            request_options={
-                "timeout": EXTERNAL_TIMEOUT_SECONDS,
-                "retry": gemini_retry,
-            },
-        )
-        usage = getattr(response, "usage_metadata", None)
-        if usage is not None:
-            prompt = getattr(usage, "prompt_token_count", None)
-            completion = getattr(usage, "candidates_token_count", None)
-            if isinstance(prompt, int) and prompt >= 0:
-                ctx.llm_tokens_in = prompt
-            if isinstance(completion, int) and completion >= 0:
-                ctx.llm_tokens_out = completion
+        llm_started = time.perf_counter()
+        try:
+            response = await asyncio.to_thread(
+                chat_session.send_message,
+                user_input,
+                request_options={
+                    "timeout": EXTERNAL_TIMEOUT_SECONDS,
+                    "retry": gemini_retry,
+                },
+            )
+            usage = getattr(response, "usage_metadata", None)
+            if usage is not None:
+                prompt = getattr(usage, "prompt_token_count", None)
+                completion = getattr(usage, "candidates_token_count", None)
+                if isinstance(prompt, int) and prompt >= 0:
+                    ctx.llm_tokens_in = prompt
+                if isinstance(completion, int) and completion >= 0:
+                    ctx.llm_tokens_out = completion
+        finally:
+            ctx.llm_latency_ms = elapsed_ms(llm_started)
         await ctx.send(f"{response.text}")
 
 

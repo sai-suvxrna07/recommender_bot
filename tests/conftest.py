@@ -77,18 +77,19 @@ def create_disposable() -> dict[str, str]:
                 name,
             ]
         subprocess.run(create_command, check=True, capture_output=True, text=True)
-        subprocess.run(
-            [
-                *_psql_command(name),
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-f",
-                str(ROOT / "supabase" / "migrations" / "0001_init.sql"),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        for migration in sorted((ROOT / "supabase" / "migrations").glob("*.sql")):
+            subprocess.run(
+                [
+                    *_psql_command(name),
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-f",
+                    str(migration),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
         _psql(f"grant recommender_bot to {role};", database=name)
     except Exception:
         destroy_disposable({"name": name, "role": role})

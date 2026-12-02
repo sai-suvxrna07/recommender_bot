@@ -28,6 +28,7 @@ from command_log import (
     write_command_log,
 )
 from database import DatabaseManager
+from db import HEARTBEAT_INTERVAL_SECONDS
 from limits import BudgetConfigError, cooldown_phrase
 
 if not os.path.isfile(f"{os.path.realpath(os.path.dirname(__file__))}/config.json"):
@@ -150,6 +151,7 @@ class DiscordBot(commands.Bot):
         self.config = config
         self.database = None
         self._command_started: dict[int, float] = {}
+        self._health_runner = None
 
     async def init_db(self) -> None:
         async with aiosqlite.connect(
@@ -164,7 +166,13 @@ class DiscordBot(commands.Bot):
     async def close(self) -> None:
         from db import shutdown
 
+        if self.heartbeat_task.is_running():
+            self.heartbeat_task.cancel()
+        runner = self._health_runner
+        self._health_runner = None
         try:
+            if runner is not None:
+                await runner.cleanup()
             await shutdown()
         finally:
             await super().close()
@@ -193,6 +201,50 @@ class DiscordBot(commands.Bot):
         statuses = ["with you!", "with Thanos!", "with humans!"]
         await self.change_presence(activity=discord.Game(random.choice(statuses)))
 
+    @tasks.loop(seconds=HEARTBEAT_INTERVAL_SECONDS)
+    async def heartbeat_task(self) -> None:
+        """Insert one heartbeats row. The interval is HEARTBEAT_INTERVAL_SECONDS."""
+        from db import insert_heartbeat
+
+        try:
+            await insert_heartbeat()
+        except Exception as exc:
+            self.logger.error("heartbeat failed: %s", type(exc).__name__)
+
+    @heartbeat_task.before_loop
+    async def before_heartbeat_task(self) -> None:
+        await self.wait_until_ready()
+
+    async def _start_health(self) -> None:
+        """GET /health on 127.0.0.1 when HEALTH_PORT is set. The body is status only."""
+        raw = (os.getenv("HEALTH_PORT") or "").strip()
+        if not raw:
+            return
+        try:
+            port = int(raw)
+        except ValueError:
+            self.logger.error("HEALTH_PORT is not an integer")
+            return
+        if port < 1 or port > 65535:
+            self.logger.error("HEALTH_PORT is outside 1-65535")
+            return
+        from aiohttp import web
+
+        async def health(_request: web.Request) -> web.Response:
+            return web.json_response({"status": "ok"})
+
+        app = web.Application()
+        app.router.add_get("/health", health)
+        runner = web.AppRunner(app)
+        try:
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", port).start()
+        except Exception as exc:
+            self.logger.error("health server failed: %s", type(exc).__name__)
+            await runner.cleanup()
+            return
+        self._health_runner = runner
+
     @status_task.before_loop
     async def before_status_task(self) -> None:
         """
@@ -214,6 +266,15 @@ class DiscordBot(commands.Bot):
         await self.init_db()
         await self.load_cogs()
         self.status_task.start()
+        if (os.getenv("DATABASE_URL") or "").strip():
+            from db import insert_heartbeat
+
+            try:
+                await insert_heartbeat()
+            except Exception as exc:
+                self.logger.error("heartbeat failed: %s", type(exc).__name__)
+            self.heartbeat_task.start()
+        await self._start_health()
         self.database = DatabaseManager(
             connection=await aiosqlite.connect(
                 f"{os.path.realpath(os.path.dirname(__file__))}/database/database.db"
@@ -259,6 +320,7 @@ class DiscordBot(commands.Bot):
                 llm_provider=provider,
                 tokens_in=token_count(getattr(context, "llm_tokens_in", None)),
                 tokens_out=token_count(getattr(context, "llm_tokens_out", None)),
+                llm_latency_ms=token_count(getattr(context, "llm_latency_ms", None)),
             )
         except Exception as exc:
             self.logger.error("interaction log failed: %s", type(exc).__name__)

@@ -62,6 +62,7 @@ async def write_command_log(
     llm_provider: str | None = None,
     tokens_in: int | None = None,
     tokens_out: int | None = None,
+    llm_latency_ms: int | None = None,
 ) -> None:
     """Ensure the Discord account exists, then insert one interaction log."""
     from db import ensure_discord_user, insert_interaction_log
@@ -80,4 +81,5 @@ async def write_command_log(
         llm_provider=provider_for_log(llm_provider),
         tokens_in=token_count(tokens_in),
         tokens_out=token_count(tokens_out),
+        llm_latency_ms=token_count(llm_latency_ms),
     )

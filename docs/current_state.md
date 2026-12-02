@@ -191,10 +191,40 @@ On 1 December 2026 the command reported 57 passed. Coverage.py reported 94.52% l
 
 ## 10. CI
 
-`.github/workflows/ci.yml` runs on push and pull request. `scikit-surprise==1.1.3` publishes a source distribution only, and that source does not build on CPython 3.12, so the job installs it from conda-forge and installs `requirements.txt` with pip. `ruff==0.17.6` checks rules `E`, `F`, and `I`, and checks formatting. A `postgres:16` service container receives `supabase/migrations/0001_init.sql`, then pytest runs with `--cov-fail-under=80` and uploads `coverage.xml`. Gitleaks 8.28.0 scans the checkout. The container password is `postgres` and is not a project secret.
+`.github/workflows/ci.yml` runs on push and pull request. `scikit-surprise==1.1.3` publishes a source distribution only, and that source does not build on CPython 3.12, so the job installs it from conda-forge and installs `requirements.txt` with pip. `ruff==0.17.6` checks rules `E`, `F`, and `I`, and checks formatting. A `postgres:16` service container receives every file in `supabase/migrations/`, then pytest runs with `--cov-fail-under=80` and uploads `coverage.xml`. Gitleaks 8.28.0 scans the checkout. The container password is `postgres` and is not a project secret.
 
 After the Ruff format, the same local command on 1 December 2026 reported 58 passed and 94.36% line coverage (1205 statements, 68 missed). The extra test checks the CI admin URL. `cogs/moderation.py` bare `except` clauses now catch `Exception`.
 
 ## 11. README
 
-The README now matches this note. The conda env name is `discord_bot`. The code does not set an OpenAI model. `!!chat` is the only Gemini call, model `gemini-1.5-flash`. `google-generativeai` and `requests` are imported and are still not pinned. The MovieLens terms in `ml-100k/README` are separate from the Apache 2.0 license on the code.
+The README now matches this note. The conda env name is `discord_bot`. The code does not set an OpenAI model. `!!chat` is the only Gemini call, model `gemini-1.5-flash`. `requests==2.31.0` and `google-generativeai==0.8.3` are pinned to the versions already installed in the local `discord_bot` env. The MovieLens terms in `ml-100k/README` are separate from the Apache 2.0 license on the code.
+
+## 12. Metrics
+
+`scripts/metrics_report.py` reads Postgres. On 1 December 2026 it was run against a disposable database after `load_movielens.py` and `migrate_legacy.py`, then that database was dropped. The script printed:
+
+```
+date range: 2026-12-01T00:00:00-05:00 inclusive to 2026-12-02T00:00:00-05:00 exclusive
+movielens baseline users (whole table, not Discord, not filtered by the date range): 943
+movielens ratings (whole table, not filtered by the date range): 100000
+discord users with a display name (registered; not the same as a logged command): 1
+discord users with at least one command in range: 0
+commands in range: 0
+errors: 0
+rate_limited: 0
+error rate: not available (no commands in this range)
+command latency p50/p95/p99 ms: not available (no latency values)
+per command: none
+llm call latency p50/p95/p99 ms: not available (no llm_latency_ms values; command latency is not used here)
+llm rows with a stored provider in range: 0
+heartbeats in range: 0
+uptime: not computed (heartbeats 0; need at least 2, spaced by 300 seconds, and not more beats than that interval predicts). This is not 24/7 uptime, and no external monitor is configured.
+health endpoint: GET /health on 127.0.0.1 only when HEALTH_PORT is set. It is not a public URL.
+test coverage: not read. Pass --coverage-xml from a finished CI artifact. A failed collection is not suite coverage.
+```
+
+`llm_latency_ms` is the OpenAI or Gemini call. `latency_ms` is the whole command. The report does not copy one into the other. Heartbeats are written at startup and every 300 seconds when `DATABASE_URL` is set. No external monitor is configured.
+
+The same local pytest command on 1 December 2026 reported 65 passed and 94.23% line coverage (1352 statements, 78 missed). That file was not passed to the script, so the script did not print it.
+
+The latest completed GitHub Actions run before this change is https://github.com/sai-suvxrna07/recommender_bot/actions/runs/46789625167 (1 December 2026, 8:45 PM America/Toronto). Collection failed with `ModuleNotFoundError: No module named 'requests'`. Coverage.py printed 23.55% (968 statements, 740 missed) and did not import `cogs.recommend`. That percentage is not the suite coverage.
