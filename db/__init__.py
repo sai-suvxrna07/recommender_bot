@@ -1,0 +1,537 @@
+"""Postgres access for the recommender bot.
+
+One process serves every Discord server, so the pool stays small: 5
+connections, with 5 more allowed during a burst. Importing this module
+does not open a connection. Call ``init_engine`` before the helpers, and
+``shutdown`` when the process exits.
+
+Supavisor in transaction mode (port 6543) gives each transaction a
+different backend session. asyncpg's prepared-statement cache then looks
+up a statement that the next session does not have, which raises
+"prepared statement does not exist". Connections to port 6543 set
+``statement_cache_size`` to 0. Apply ``supabase/migrations`` with the
+direct database host on port 5432. This module does not rewrite a pooler
+URL into a direct one, because the hostnames differ.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import TypeVar
+
+from dotenv import load_dotenv
+from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, Text, func, select
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert as pg_insert
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    IntegrityError,
+    InterfaceError,
+    InvalidRequestError,
+    OperationalError,
+    ProgrammingError,
+)
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
+
+logger = logging.getLogger("discord_bot.db")
+
+POOL_SIZE = 5
+MAX_OVERFLOW = 5
+POOL_TIMEOUT_SECONDS = 30
+DB_ATTEMPTS = 3
+TRANSACTION_POOLER_PORT = 6543
+
+_engine: AsyncEngine | None = None
+_sessionmaker: async_sessionmaker[AsyncSession] | None = None
+
+T = TypeVar("T")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    discord_user_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    auth_user_id: Mapped[uuid.UUID | None] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Movie(Base):
+    __tablename__ = "movies"
+
+    movie_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    year: Mapped[int | None] = mapped_column(Integer)
+    genres: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
+    imdb_url: Mapped[str | None] = mapped_column(Text)
+
+
+class MovielensRating(Base):
+    __tablename__ = "movielens_ratings"
+
+    movielens_user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    movie_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("movies.movie_id"), primary_key=True
+    )
+    rating: Mapped[Decimal] = mapped_column(Numeric(2, 1), nullable=False)
+    rated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Rating(Base):
+    __tablename__ = "ratings"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    movie_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("movies.movie_id"), nullable=False
+    )
+    rating: Mapped[Decimal] = mapped_column(Numeric(2, 1), nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False, default="discord")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class LegacyDiscordRating(Base):
+    __tablename__ = "legacy_discord_ratings"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    discord_user_id: Mapped[str] = mapped_column(Text, nullable=False)
+    movielens_user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    movie_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("movies.movie_id"), nullable=False
+    )
+    rating: Mapped[Decimal] = mapped_column(Numeric(2, 1), nullable=False)
+    source_timestamp: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Recommendation(Base):
+    __tablename__ = "recommendations"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    movie_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("movies.movie_id"), nullable=False
+    )
+    score: Mapped[Decimal | None] = mapped_column(Numeric)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_version: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class InteractionLog(Base):
+    __tablename__ = "interaction_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    command: Mapped[str] = mapped_column(Text, nullable=False)
+    guild_id: Mapped[str | None] = mapped_column(Text)
+    channel_id: Mapped[str | None] = mapped_column(Text)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(Text)
+    llm_provider: Mapped[str | None] = mapped_column(Text)
+    tokens_in: Mapped[int | None] = mapped_column(Integer)
+    tokens_out: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+def normalize_database_url(url: str) -> str:
+    """Return a SQLAlchemy asyncpg URL."""
+    stripped = url.strip()
+    if stripped.startswith("postgres://"):
+        stripped = "postgresql://" + stripped[len("postgres://") :]
+    if stripped.startswith("postgresql+asyncpg://"):
+        return stripped
+    if stripped.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + stripped[len("postgresql://") :]
+    raise RuntimeError("DATABASE_URL must be a postgresql URL.")
+
+
+def engine_settings(url: str) -> dict[str, object]:
+    """Pool settings for ``url``. Port 6543 disables asyncpg's statement cache."""
+    normalized = normalize_database_url(url)
+    parsed = make_url(normalized)
+    connect_args: dict[str, int] = {}
+    if parsed.port == TRANSACTION_POOLER_PORT:
+        connect_args["statement_cache_size"] = 0
+    return {
+        "url": normalized,
+        "pool_size": POOL_SIZE,
+        "max_overflow": MAX_OVERFLOW,
+        "pool_timeout": POOL_TIMEOUT_SECONDS,
+        "pool_pre_ping": True,
+        "connect_args": connect_args,
+    }
+
+
+def assert_direct_database_url(url: str) -> str:
+    """Reject the transaction pooler. Migrations need port 5432."""
+    parsed = make_url(normalize_database_url(url))
+    if parsed.port == TRANSACTION_POOLER_PORT:
+        raise RuntimeError(
+            "Migrations need the direct Postgres connection on port 5432. "
+            "Port 6543 is the Supavisor transaction pooler, which cannot run "
+            "supabase/migrations/0001_init.sql."
+        )
+    return url.strip()
+
+
+def database_url() -> str:
+    load_dotenv()
+    url = (os.getenv("DATABASE_URL") or "").strip()
+    if not url:
+        raise RuntimeError(
+            "DATABASE_URL is not set. Copy .env.example to .env and set it."
+        )
+    return url
+
+
+def is_transient_db_error(exc: BaseException) -> bool:
+    """True for dropped connections and timeouts. False for constraint failures."""
+    if isinstance(exc, (IntegrityError, DataError, ProgrammingError, InvalidRequestError)):
+        return False
+    if isinstance(exc, DBAPIError) and bool(getattr(exc, "connection_invalidated", False)):
+        return True
+    return isinstance(exc, (OperationalError, InterfaceError, TimeoutError, ConnectionError))
+
+
+def friendly_db_message(exc: BaseException) -> str:
+    """User-facing text. The exception itself is written to the log, not the reply."""
+    logger.error("database operation failed", exc_info=exc)
+    if isinstance(exc, IntegrityError):
+        return "That conflicts with data already saved. Nothing was changed."
+    return "The database is unavailable right now. Please try again in a moment."
+
+
+async def run_with_retry(operation: Callable[[], Awaitable[T]]) -> T:
+    async for attempt in AsyncRetrying(
+        retry=retry_if_exception(is_transient_db_error),
+        wait=wait_exponential_jitter(initial=0.01, max=0.05, jitter=0.01),
+        stop=stop_after_attempt(DB_ATTEMPTS),
+        reraise=True,
+    ):
+        with attempt:
+            return await operation()
+    raise RuntimeError("database retry ended without a result")
+
+
+async def init_engine() -> None:
+    global _engine, _sessionmaker
+    if _engine is not None:
+        return
+    settings = engine_settings(database_url())
+    _engine = create_async_engine(
+        str(settings["url"]),
+        pool_size=int(settings["pool_size"]),
+        max_overflow=int(settings["max_overflow"]),
+        pool_timeout=int(settings["pool_timeout"]),
+        pool_pre_ping=bool(settings["pool_pre_ping"]),
+        connect_args=dict(settings["connect_args"]),
+    )
+    _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
+
+
+async def shutdown() -> None:
+    """Close the pool. Safe to call when the pool was never opened."""
+    global _engine, _sessionmaker
+    engine = _engine
+    _engine = None
+    _sessionmaker = None
+    if engine is not None:
+        await engine.dispose()
+
+
+async def _write(operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    async def attempt() -> T:
+        await init_engine()
+        if _sessionmaker is None:
+            raise RuntimeError("database session factory is not initialized")
+        async with _sessionmaker() as session:
+            try:
+                result = await operation(session)
+                await session.commit()
+                return result
+            except Exception:
+                await session.rollback()
+                raise
+
+    return await run_with_retry(attempt)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _decimal(value: Decimal | int | float | str) -> Decimal:
+    return Decimal(str(value))
+
+
+async def upsert_discord_user(
+    discord_user_id: str, display_name: str | None = None
+) -> uuid.UUID:
+    seen_at = _now()
+
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        values: dict[str, object] = {
+            "discord_user_id": discord_user_id,
+            "display_name": display_name,
+            "last_seen_at": seen_at,
+        }
+        update: dict[str, object] = {"last_seen_at": seen_at}
+        if display_name:
+            update["display_name"] = display_name
+        stmt = (
+            pg_insert(User)
+            .values(**values)
+            .on_conflict_do_update(index_elements=[User.discord_user_id], set_=update)
+            .returning(User.id)
+        )
+        result = await session.execute(stmt)
+        return result.scalar_one()
+
+    return await _write(operation)
+
+
+async def get_discord_user(discord_user_id: str) -> User | None:
+    async def operation(session: AsyncSession) -> User | None:
+        result = await session.execute(
+            select(User).where(User.discord_user_id == discord_user_id)
+        )
+        return result.scalar_one_or_none()
+
+    return await _write(operation)
+
+
+async def upsert_movie(
+    movie_id: int,
+    title: str,
+    year: int | None = None,
+    genres: list[str] | None = None,
+    imdb_url: str | None = None,
+) -> int:
+    genre_values = list(genres or [])
+
+    async def operation(session: AsyncSession) -> int:
+        stmt = (
+            pg_insert(Movie)
+            .values(
+                movie_id=movie_id,
+                title=title,
+                year=year,
+                genres=genre_values,
+                imdb_url=imdb_url,
+            )
+            .on_conflict_do_update(
+                index_elements=[Movie.movie_id],
+                set_={
+                    "title": title,
+                    "year": year,
+                    "genres": genre_values,
+                    "imdb_url": imdb_url,
+                },
+            )
+            .returning(Movie.movie_id)
+        )
+        result = await session.execute(stmt)
+        return int(result.scalar_one())
+
+    return await _write(operation)
+
+
+async def upsert_movielens_rating(
+    movielens_user_id: int,
+    movie_id: int,
+    rating: Decimal | int | float | str,
+    rated_at: datetime,
+) -> None:
+    stored = _decimal(rating)
+
+    async def operation(session: AsyncSession) -> None:
+        stmt = (
+            pg_insert(MovielensRating)
+            .values(
+                movielens_user_id=movielens_user_id,
+                movie_id=movie_id,
+                rating=stored,
+                rated_at=rated_at,
+            )
+            .on_conflict_do_update(
+                index_elements=[
+                    MovielensRating.movielens_user_id,
+                    MovielensRating.movie_id,
+                ],
+                set_={"rating": stored, "rated_at": rated_at},
+            )
+        )
+        await session.execute(stmt)
+
+    await _write(operation)
+
+
+async def upsert_discord_rating(
+    user_id: uuid.UUID,
+    movie_id: int,
+    rating: Decimal | int | float | str,
+) -> uuid.UUID:
+    """Insert a Discord rating. A second score for the same user and movie replaces it."""
+    stored = _decimal(rating)
+
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        stmt = (
+            pg_insert(Rating)
+            .values(user_id=user_id, movie_id=movie_id, rating=stored, source="discord")
+            .on_conflict_do_update(
+                index_elements=[Rating.user_id, Rating.movie_id],
+                set_={"rating": stored},
+            )
+            .returning(Rating.id)
+        )
+        result = await session.execute(stmt)
+        return result.scalar_one()
+
+    return await _write(operation)
+
+
+async def insert_legacy_discord_rating(
+    discord_user_id: str,
+    movielens_user_id: int,
+    movie_id: int,
+    rating: Decimal | int | float | str,
+    source_timestamp: int,
+) -> uuid.UUID:
+    stored = _decimal(rating)
+
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        row = LegacyDiscordRating(
+            discord_user_id=discord_user_id,
+            movielens_user_id=movielens_user_id,
+            movie_id=movie_id,
+            rating=stored,
+            source_timestamp=source_timestamp,
+        )
+        session.add(row)
+        await session.flush()
+        return row.id
+
+    return await _write(operation)
+
+
+async def insert_recommendation(
+    user_id: uuid.UUID,
+    movie_id: int,
+    model: str,
+    score: Decimal | int | float | str | None = None,
+    prompt_version: str | None = None,
+) -> uuid.UUID:
+    stored = None if score is None else _decimal(score)
+
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        row = Recommendation(
+            user_id=user_id,
+            movie_id=movie_id,
+            model=model,
+            score=stored,
+            prompt_version=prompt_version,
+        )
+        session.add(row)
+        await session.flush()
+        return row.id
+
+    return await _write(operation)
+
+
+async def insert_interaction_log(
+    user_id: uuid.UUID,
+    command: str,
+    status: str,
+    guild_id: str | None = None,
+    channel_id: str | None = None,
+    latency_ms: int | None = None,
+    error_code: str | None = None,
+    llm_provider: str | None = None,
+    tokens_in: int | None = None,
+    tokens_out: int | None = None,
+) -> uuid.UUID:
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        row = InteractionLog(
+            user_id=user_id,
+            command=command,
+            status=status,
+            guild_id=guild_id,
+            channel_id=channel_id,
+            latency_ms=latency_ms,
+            error_code=error_code,
+            llm_provider=llm_provider,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+        )
+        session.add(row)
+        await session.flush()
+        return row.id
+
+    return await _write(operation)
+
+
+async def count_table(model: type[Base]) -> int:
+    async def operation(session: AsyncSession) -> int:
+        result = await session.execute(select(func.count()).select_from(model))
+        return int(result.scalar_one())
+
+    return await _write(operation)

@@ -8,6 +8,8 @@ Supabase `service_role` bypasses Row Level Security. A browser, a mobile app, or
 
 Prefer a login that is a member of `recommender_bot` and does not have `BYPASSRLS`. Put that connection string in `DATABASE_URL` on the machine that runs `bot.py`. The migration creates `recommender_bot` as `NOLOGIN` so it does not contain a password. Create the login user in the Supabase dashboard, grant it `recommender_bot`, and do not commit the password.
 
+The running bot may use Supavisor's transaction pooler, port 6543. That mode gives each transaction a different backend session, so `db` turns off asyncpg's prepared-statement cache for that port. A cached statement name from one session is missing on the next, and Postgres reports that the prepared statement does not exist. Migrations stay on the direct host, port 5432. `db.assert_direct_database_url` rejects a 6543 URL instead of guessing the direct hostname.
+
 `SUPABASE_KEY` in `.env.example` is unused. When something needs it, use the anon key only in a future dashboard, and keep `service_role` on the server.
 
 ## What the policies do

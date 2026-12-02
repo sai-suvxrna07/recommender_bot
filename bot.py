@@ -151,6 +151,14 @@ class DiscordBot(commands.Bot):
                 await db.executescript(file.read())
             await db.commit()
 
+    async def close(self) -> None:
+        from db import shutdown
+
+        try:
+            await shutdown()
+        finally:
+            await super().close()
+
     async def load_cogs(self) -> None:
         """
         The code in this function is executed whenever the bot will start.
