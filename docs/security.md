@@ -36,6 +36,8 @@ RLS is enabled on every table in the migration.
 
 The per-person and per-server buckets for `!!recommend` and `!!chat` stay in process memory. They are not a table, and they are not shared with a second process. The optional daily cap reads `tokens_in` and `tokens_out` only. It does not read the prompt.
 
+The test suite creates and drops its own local database. It does not open a hosted URL, and it does not call OpenAI, Gemini, YouTube, or the GroupLens download.
+
 ## Ratings that do not belong in one table
 
 `ratings.rating` must be between 0.5 and 5.0, and `source` is only `discord`. That check rejects the four committed timestamp-`0` ratings (8.0, 9.0, 8.0, 8.0). Those rows go in `legacy_discord_ratings`, which accepts only values above 5.0, and they keep the MovieLens user id the old script wrote (`1`) instead of being merged into GroupLens user 1's baseline.

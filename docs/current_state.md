@@ -180,3 +180,11 @@ SQLite `warns` and `!!archive` are unchanged. The blacklist methods in `cogs/own
 `LLM_DAILY_TOKEN_BUDGET`, when set to a positive integer, stops those two commands after the stored prompt and completion tokens for that account, from UTC midnight, reach the number. Only counts the provider returns are stored. With the variable unset there is no daily cap.
 
 OpenAI calls use a 30 second timeout. The OpenAI SDK retries a 429 twice after the first attempt. Gemini uses a 30 second timeout and retries `ResourceExhausted`, `ServiceUnavailable`, and `DeadlineExceeded` inside that same 30 seconds. YouTube, the random-fact request, and the Bitcoin price request use a 30 second timeout and retry a 429 up to three attempts. discord.py already sleeps for Discord's own `retry_after` on a 429.
+
+## 9. Tests
+
+`requirements.txt` pins `pytest==8.3.4`, `pytest-asyncio==0.25.2`, and `pytest-cov==6.0.0`. `python -m pytest --cov-fail-under=80` creates a disposable database on local Postgres, applies `supabase/migrations/0001_init.sql`, grants a throwaway login the `recommender_bot` role, and drops both at the end. It does not read a hosted `DATABASE_URL`. OpenAI, Gemini, YouTube, and the GroupLens zip are not called. The load test builds a clean `u.data` from the committed file's first 99999 lines plus the GroupLens replacement for line 100000 (`12`, movie `203`, rating `3`, timestamp `879959583`).
+
+A second Discord rating for the same movie replaces the row. A rating outside a table's check is rejected. Deleting a user as a superuser removes that user's `ratings`, `recommendations`, `interaction_logs`, and `notifications`. The bot role cannot delete. A `legacy_discord_ratings` row has no user foreign key, so it stays. Running the two load scripts again adds 0 rows.
+
+On 1 December 2026 the command reported 57 passed. Coverage.py reported 94.52% line coverage: 1204 statements, 66 missed, on `db`, `scripts`, `limits`, `command_log`, `external_calls`, and `cogs.recommend`.
