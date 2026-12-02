@@ -1,29 +1,22 @@
-import pandas as pd
-import requests
-from surprise import Dataset, Reader, SVD
+import asyncio
+import os
+
 import discord
 from discord.ext import commands
 from fuzzywuzzy import process
-import os
-from openai import OpenAI
-from dotenv import load_dotenv
-import asyncio
 import google.generativeai as genai
+from openai import OpenAI
+import pandas as pd
+import requests
+from surprise import Dataset, Reader, SVD
 
-load_dotenv()
-
-OPEN_AI_API_KEY = os.getenv('OPEN_AI_TOKEN')
-OPEN_AI_ASSISTANTS_ID = os.getenv('OPEN_AI_ASSISTANT_ID')
-YOUTUBE_API_KEY = os.getenv('YOUTUBE_API_KEY')  # Ensure to set this in your .env file
-
-client = OpenAI(
-    api_key=OPEN_AI_API_KEY,
-)
 
 # Main recommend COG class
 class Recommend(commands.Cog, name="recommend"):
     def __init__(self, bot) -> None:
         self.bot = bot
+        self.settings = bot.settings
+        self.openai_client = OpenAI(api_key=self.settings.openai_api_key)
 
         # Initialize data
         self.data_file = 'ml-100k/u.data'
@@ -147,12 +140,8 @@ class Recommend(commands.Cog, name="recommend"):
 
         user_id = self.username_mapping[discord_username]
 
-        client = OpenAI(
-            api_key=OPEN_AI_API_KEY,
-        )
-
         # Create a thread with the initial user message
-        thread = client.beta.threads.create(
+        thread = self.openai_client.beta.threads.create(
             messages=[
                 {
                     "role": "user",
@@ -162,9 +151,9 @@ class Recommend(commands.Cog, name="recommend"):
         )
 
         # Start a run with the assistant
-        run = client.beta.threads.runs.create(
+        self.openai_client.beta.threads.runs.create(
             thread_id=thread.id,
-            assistant_id=OPEN_AI_ASSISTANTS_ID,
+            assistant_id=self.settings.openai_assistant_id,
         )
 
         # Wait for the assistant's response
@@ -201,16 +190,19 @@ class Recommend(commands.Cog, name="recommend"):
         """Wait for the assistant's response in the given thread."""
         for _ in range(30):  # Wait up to 30 seconds for a response
             await asyncio.sleep(1)  # Correctly await the sleep
-            messages = client.beta.threads.messages.list(thread_id=thread_id)
+            messages = self.openai_client.beta.threads.messages.list(thread_id=thread_id)
             if len(messages.data) > 1:  # Assuming the first message is the user's and the second is the assistant's
                 return messages.data[0].content  # Return the assistants content
 
-        # Executes the discord command to provide a recommendation to the user based on a movie they appear to be asking about, requires user to already be registered via the add_user command
     @commands.hybrid_command(
         name="trailer",
         description="Get the trailer for a movie enter the title.",
     )
     async def trailer(self, ctx: commands.Context, partial_movie_title: str):
+        if not self.settings.youtube_api_key:
+            await ctx.send("Trailer lookup is disabled: `YOUTUBE_API_KEY` is not configured.")
+            return
+
         # Find the closest match for the movie title
         closest_match = process.extractOne(partial_movie_title, self.movie_titles.keys(), score_cutoff=70)
         if not closest_match:
@@ -224,7 +216,7 @@ class Recommend(commands.Cog, name="recommend"):
             'part': 'snippet',
             'q': f"{movie_title} trailer",
             'type': 'video',
-            'key': YOUTUBE_API_KEY,  # Use environment variable for API key
+            'key': self.settings.youtube_api_key,
             'maxResults': 1
         }
 
@@ -253,8 +245,7 @@ class Recommend(commands.Cog, name="recommend"):
         description="Talk with Google Gemini itself to receive a more tailored movie recommendation experience. (Use Quotes!!!)",
     )
     async def chat(self, ctx: commands.Context, user_input: str):
-        genai.configure(api_key=os.environ["GENAI_API_KEY"])
-        print("GENAI_API_KEY:", os.getenv("GENAI_API_KEY"))
+        genai.configure(api_key=self.settings.gemini_api_key)
 
         # Create the model
         generation_config = {

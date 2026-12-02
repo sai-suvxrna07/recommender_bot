@@ -13,13 +13,11 @@ import platform
 import random
 import sys
 
-import aiosqlite
 import discord
 from discord.ext import commands, tasks
 from discord.ext.commands import Context
-from dotenv import load_dotenv
 
-from database import DatabaseManager
+from config import MissingConfigError, Settings, load_settings
 
 if not os.path.isfile(f"{os.path.realpath(os.path.dirname(__file__))}/config.json"):
     sys.exit("'config.json' not found! Please add it and try again.")
@@ -123,40 +121,22 @@ logger.addHandler(file_handler)
 
 
 class DiscordBot(commands.Bot):
-    def __init__(self) -> None:
+    def __init__(self, settings: Settings) -> None:
         super().__init__(
             command_prefix=commands.when_mentioned_or(config["prefix"]),
             intents=intents,
             help_command=None,
         )
-        """
-        This creates custom bot variables so that we can access these variables in cogs more easily.
-
-        For example, The config is available using the following code:
-        - self.config # In this class
-        - bot.config # In this file
-        - self.bot.config # In cogs
-        """
         self.logger = logger
         self.config = config
-        self.database = None
-
-    async def init_db(self) -> None:
-        async with aiosqlite.connect(
-            f"{os.path.realpath(os.path.dirname(__file__))}/database/database.db"
-        ) as db:
-            with open(
-                f"{os.path.realpath(os.path.dirname(__file__))}/database/schema.sql"
-            ) as file:
-                await db.executescript(file.read())
-            await db.commit()
+        self.settings = settings
 
     async def load_cogs(self) -> None:
         """
         The code in this function is executed whenever the bot will start.
         """
-        for file in os.listdir(f"{os.path.realpath(os.path.dirname(__file__))}/cogs"):
-            if file.endswith(".py"):
+        for file in sorted(os.listdir(f"{os.path.realpath(os.path.dirname(__file__))}/cogs")):
+            if file.endswith(".py") and not file.startswith("_"):
                 extension = file[:-3]
                 try:
                     await self.load_extension(f"cogs.{extension}")
@@ -172,7 +152,7 @@ class DiscordBot(commands.Bot):
         """
         Setup the game status task of the bot.
         """
-        statuses = ["with you!", "with Thanos!", "with humans!"]
+        statuses = ["movie recommendations!", "with MovieLens!", "!!help"]
         await self.change_presence(activity=discord.Game(random.choice(statuses)))
 
     @status_task.before_loop
@@ -193,14 +173,8 @@ class DiscordBot(commands.Bot):
             f"Running on: {platform.system()} {platform.release()} ({os.name})"
         )
         self.logger.info("-------------------")
-        await self.init_db()
         await self.load_cogs()
         self.status_task.start()
-        self.database = DatabaseManager(
-            connection=await aiosqlite.connect(
-                f"{os.path.realpath(os.path.dirname(__file__))}/database/database.db"
-            )
-        )
 
     async def on_ready(self):
         for guild in self.guilds:
@@ -291,7 +265,16 @@ class DiscordBot(commands.Bot):
             raise error
 
 
-load_dotenv()
+def main() -> None:
+    try:
+        settings = load_settings(require_bot_secrets=True)
+    except MissingConfigError as exc:
+        logger.error(str(exc))
+        sys.exit(1)
 
-bot = DiscordBot()
-bot.run(os.getenv("DISCORD_TOKEN"))
+    bot = DiscordBot(settings=settings)
+    bot.run(settings.discord_token)
+
+
+if __name__ == "__main__":
+    main()
