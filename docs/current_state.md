@@ -1,0 +1,156 @@
+# Current state
+
+Inspection date: 1 December 2026 (America/Toronto). Tree inspected: `main` at `b5fec38` ("Add files via upload"). This note is read-only findings. No application behavior was changed.
+
+## 1. How the bot starts
+
+Entry point is `bot.py`. It loads `config.json` from the same directory as `bot.py`, calls `load_dotenv()`, constructs `DiscordBot`, and blocks on `bot.run(os.getenv("DISCORD_TOKEN"))`.
+
+`DiscordBot` is a `commands.Bot` (discord.py). The prefix is `commands.when_mentioned_or(config["prefix"])`. `config.json` sets `prefix` to `!!`. Intents are the discord.py defaults plus `message_content`. On startup `setup_hook` opens SQLite, runs `database/schema.sql`, loads every `cogs/*.py` extension, and starts a presence loop.
+
+Dependency pins in `requirements.txt` and `environment.yaml`:
+
+| Piece | Pin in the repo | What a real run recorded |
+| --- | --- | --- |
+| Python | `environment.yaml` pins `python=3.12.0` | Committed `discord.log` reports Python 3.12.9 on Darwin 25.4.0 |
+| discord.py | `discord-py==2.3.2` | That same log reports discord.py API version 2.5.2 |
+| Conda env name | `environment.yaml` name is `discord_bot` | README says `conda activate recommender_discord_bot` |
+
+`requests` and `google-generativeai` are imported by `cogs/recommend.py` and are absent from both `requirements.txt` and `environment.yaml`.
+
+### Where each external API is called
+
+OpenAI, in `cogs/recommend.py`:
+
+- Module import builds `OpenAI(api_key=os.getenv("OPEN_AI_TOKEN"))`. A missing key raises `OpenAIError` while the extension is loading, so the `recommend` cog does not register.
+- `!!recommend` creates an Assistants thread (`client.beta.threads.create`), starts a run with `OPEN_AI_ASSISTANT_ID`, and polls `threads.messages.list`. The code does not set a model. The README tells a human to configure the assistant as `gpt-4-turbo-preview`. The returned text is fuzzy-matched to a MovieLens title, then scored with the in-memory SVD model.
+
+Google Gemini, in `cogs/recommend.py` `chat`:
+
+- `!!chat` calls `genai.configure(api_key=os.environ["GENAI_API_KEY"])` and `GenerativeModel(model_name="gemini-1.5-flash")`, then `send_message`. This is the only Gemini call. The handler also prints `GENAI_API_KEY` to stdout.
+
+YouTube, in `cogs/recommend.py` `trailer`:
+
+- `!!trailer` calls `https://www.googleapis.com/youtube/v3/search` with `YOUTUBE_API_KEY`.
+
+Other HTTP calls, unrelated to recommendations:
+
+- `!!randomfact` in `cogs/fun.py` calls `https://uselessfacts.jsph.pl/random.json?language=en`.
+- `!!bitcoin` in `cogs/general.py` calls `https://api.coindesk.com/v1/bpi/currentprice/BTC.json`.
+
+### MovieLens
+
+The files under `ml-100k/` are the GroupLens MovieLens 100K dataset (`ml-100k`), described in `ml-100k/README` and `ml-100k/u.info` as 943 users, 1,682 movies, and 100,000 ratings collected September 1997 through April 1998. This is that release, shipped as the classic `u.data` / `u.user` / `u.item` split files (`u1`–`u5`, `ua`, `ub`). The Python code reads only:
+
+- `ml-100k/u.data` (user, item, rating, timestamp, tab-separated)
+- `ml-100k/u.user` (pipe-separated)
+- `ml-100k/u.item` columns 0 and 1 (MovieLens id and title, ISO-8859-1)
+
+Titles already include the year, for example `Toy Story (1995)`. Genres, IMDb URLs, occupations, and the pre-baked train/test splits are in the folder and are not read. Paths are relative to the process working directory, so the cog only finds them when the process is started from the repo root. `bot.py` itself resolves `config.json` and the SQLite file from `__file__`.
+
+## 2. Where state is stored
+
+No pickle files. No JSON document of users or ratings. `config.json` is static bot settings (159 bytes): `prefix` and `invite_link` (Discord application id `1264848439657762846`).
+
+### `ml-100k/u.user` (22,675 bytes, 944 lines)
+
+Holds MovieLens demographics plus one appended Discord row. Read in `Recommend.load_users`. Appended in `Recommend.add_user`.
+
+- 943 lines have the dataset's 5 fields: `user_id|age|gender|occupation|zip`.
+- Line 944 has 6 fields: `1|M|other|00000|xotic0666|766710156926386178`.
+
+That Discord id is the same account as the command log below. The first field is MovieLens user id `1`, which is already the original MovieLens user 1. `add_user` in the current file computes `max(existing user ids)+1` and would write `944` on this file, so this row was not produced by a successful run of the function as it stands today. The placeholder shape (`M|other|00000|<username>|<discord id>`) matches the format string in `add_user`.
+
+### `ml-100k/u.data` (1,979,234 bytes, 100,004 lines)
+
+Holds ratings used to train SVD. Read in `Recommend.load_data`. Appended in `Recommend.add_rating` as `{user_id}\\t{movie_id}\\t{rating}\\t0`.
+
+- 100,000 lines are the dataset, except line 100000, which has 7 tab-separated fields instead of 4. Its first field is `12` and its last field is `0`. This line is in commit `b5fec38`.
+- Four extra well-formed rows, all user id `1` and timestamp `0`:
+
+| Line | MovieLens id | Title | Rating |
+| --- | --- | --- | --- |
+| 100001 | 184 | Army of Darkness (1993) | 9.0 |
+| 100002 | 520 | Great Escape, The (1963) | 9.0 |
+| 100003 | 64 | Shawshank Redemption, The (1994) | 8.0 |
+| 100004 | 64 | Shawshank Redemption, The (1994) | 8.0 |
+
+Those ratings are outside the dataset's 1–5 scale. Because they reuse user id 1, they are mixed into MovieLens user 1's history. The committed command log does not contain `add_rating`. `discord.log` is opened with `mode="w"`, so a later start deletes earlier lines. These four rows can come from a session that the surviving log does not show.
+
+The rest of `ml-100k/` (about 16 MB including splits) is the original GroupLens drop. No Python file reads `u1.*`, `ua.*`, or `ub.*`.
+
+### `database/database.db` (SQLite, 8 KB) and `database/schema.sql`
+
+`schema.sql` creates one table, `warns` (`id`, `user_id`, `server_id`, `moderator_id`, `reason`, `created_at`). `bot.py` runs that script on every startup and keeps a second connection on `DatabaseManager`. Current row count: 0.
+
+`DatabaseManager` implements `add_warn`, `remove_warn`, and `get_warnings`. Call sites are `warning add`, `warning remove`, and `warning list` in `cogs/moderation.py`.
+
+`cogs/owner.py` calls `get_blacklisted_users`, `is_blacklisted`, `add_user_to_blacklist`, and `remove_user_from_blacklist`. Those methods are not defined, and `schema.sql` has no blacklist table. `blacklist show`, `blacklist add`, and `blacklist remove` will raise `AttributeError` if they run.
+
+### In memory, rebuilt on each start
+
+`Recommend.__init__` builds:
+
+- `user_id_mapping` and `username_mapping` from `u.user`
+- `movie_titles` from `u.item` (1,682 titles)
+- a `surprise` `Dataset` from `u.data`
+- an SVD model (`surprise.prediction_algorithms.matrix_factorization.SVD`) fitted with default hyperparameters
+
+`add_rating` refits that model. Nothing writes the model to disk.
+
+### Remote and ephemeral
+
+- Each `!!recommend` creates an OpenAI Assistants thread and does not store the thread id.
+- `!!archive` in `cogs/moderation.py` writes `{channel_id}.log` with message content, uploads it, then `os.remove`s it.
+- `discord.log` is the bot logger. The committed file is 1,797 bytes and 16 lines, from a Darwin run on 6 April 2026 (timestamps as written by that machine, no timezone in the file). It records login as `T-1000`, a failed `recommend` import, and five commands. The handler truncates this file every start.
+
+### What the committed log shows about `recommend`
+
+```text
+Failed to load extension recommend
+ImportError: numpy.core.multiarray failed to import
+```
+
+On that run the recommendation, rating, trailer, and chat commands were not registered. The import failed inside scikit-surprise's NumPy extension, before Gemini or the OpenAI request path ran.
+
+## 3. Secret scan
+
+History is four commits: `046d252`, `f910e89`, `c1d4a1d`, `b5fec38`.
+
+- Manual scan of every text blob in those commits for `sk-…` OpenAI keys, `AIza…` Google keys, Discord token shapes (`xxx.xxx.xxx`), AWS access-key ids, PEM private keys, and quoted `api_key` / `token` / `secret` / `password` assignments. No matches. The only hits are `os.getenv` / `os.environ` names and README placeholder text (`YOUR_BOT_TOKEN_HERE`).
+- `gitleaks` 8.28.0 (`gitleaks detect --source . --redact`) scanned 4 commits and about 16.2 MB. Result: no leaks found. It was not already installed; the binary was downloaded for this inspection and was not added to the repo.
+
+There is no `.gitignore` and no `.env` or `.env.example` in the tree. The README tells you to copy `.env.example` and to set `TOKEN`. The code reads `DISCORD_TOKEN`. A local `.env` would be easy to commit by accident. No committed key turned up, so this inspection does not list keys to rotate.
+
+`config.json` contains a Discord application id inside an invite URL. That id is not a bot token.
+
+## 4. Gemini, and how users can be counted
+
+Gemini is implemented. `!!chat` sends the user's quoted text to `gemini-1.5-flash` and replies with `response.text`. Nothing else calls Gemini. The committed log has no `chat` execution, and the `recommend` cog did not load in that session, so this repository has no recorded Gemini call.
+
+Discord users who can be counted from data in the repo:
+
+| Source | What it can count | Result |
+| --- | --- | --- |
+| Committed `discord.log` command lines | Distinct Discord accounts that completed a command in a session whose log survived | 1 account, 5 commands |
+| `ml-100k/u.user` 6-field row | Discord accounts passed to `add_user` and still present in the file | The same 1 account |
+| `database/database.db` `warns` | Accounts that received a warning | 0 |
+| Guild member lists | Server members, including people who never ran a command | Not stored |
+
+The one account is `xotic0666`, Discord user id `766710156926386178`, in guild `Movie Recommender Bot` (`1275178551875997746`). Commands in the surviving log: `help`, `ping`, `ping`, `say`, `coinflip`. All five ran on 6 April 2026 between 21:40:09 and 21:42:01 on the clock of that Darwin machine.
+
+MovieLens contributes 943 baseline users in `u.user`. Those are GroupLens research users from 1997–1998. They are not Discord users. User id `1` is currently doing double duty: it is a MovieLens user (the 5-field row) and the id written on the Discord row and on the four timestamp-`0` ratings.
+
+`serverinfo` can display `guild.member_count` at runtime. That number is not saved anywhere in the repo, so a member count for a resume would be a new measurement.
+
+## 5. Why a checkout does not boot the bot by itself
+
+The process leaves `bot.run` only when `DISCORD_TOKEN` is a string. Importing `cogs/recommend.py` requires `OPEN_AI_TOKEN` to construct the OpenAI client. `!!chat` requires `GENAI_API_KEY` at call time (`KeyError` if it is absent). `!!trailer` sends `YOUTUBE_API_KEY` as-is. `!!recommend` also needs `OPEN_AI_ASSISTANT_ID`.
+
+The only login recorded in git is the Darwin run above. MovieLens paths resolve from the working directory, so starting the process outside the repo root makes `ml-100k/u.data` miss even when the token is set.
+
+## Questions before any schema work
+
+1. The Discord row and the four extra ratings use MovieLens user id `1`, while today's `add_user` would assign `944`. Was that row written by an older script, or by hand?
+2. The Mac log ran discord.py 2.5.2. The repo pins 2.3.2. Which version should the migration target?
+3. Line 100000 of `u.data` is malformed in git. Should a later load treat the original 100,000 GroupLens rows as the baseline and keep the four timestamp-`0` rows separate, and should line 100000 be repaired from a fresh GroupLens copy?
