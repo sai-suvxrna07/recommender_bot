@@ -25,8 +25,8 @@ from scripts.movielens_files import (
     command_log_counts,
     file_fingerprints,
     legacy_rating_records,
-    read_user_rows,
     read_u_info,
+    read_user_rows,
     split_local_ratings,
     warn_row_count,
 )
@@ -86,7 +86,9 @@ async def _run(dry_run: bool) -> None:
             f"old MovieLens id {row['movielens_user_id']}"
         )
     print(f"timestamp-0 ratings: {len(records)}")
-    print(f"u.data lines that are not ratings, left for the GroupLens copy: {bad_lines}")
+    print(
+        f"u.data lines that are not ratings, left for the GroupLens copy: {bad_lines}"
+    )
     print(f"sqlite warns: {warns} (not loaded; the new schema has no warns table)")
     print(
         f"discord.log command lines: {command_lines}; other non-empty lines: {other_log_lines}. "
@@ -117,7 +119,9 @@ async def _run(dry_run: bool) -> None:
         pending, extras = await plan_legacy_discord_ratings(records)
         print(f"legacy ratings still to add: {len(pending)}")
         if extras:
-            print(f"legacy copies already stored beyond the file, left in place: {extras}")
+            print(
+                f"legacy copies already stored beyond the file, left in place: {extras}"
+            )
         if dry_run:
             print("dry run: no rows written")
             return
@@ -138,13 +142,18 @@ async def _run(dry_run: bool) -> None:
             "legacy_discord_ratings": await count_table(LegacyDiscordRating),
         }
         print("after:", " ".join(f"{name}={count}" for name, count in after.items()))
-        if after["movies"] != before["movies"] or after["movielens_ratings"] != before["movielens_ratings"]:
+        if (
+            after["movies"] != before["movies"]
+            or after["movielens_ratings"] != before["movielens_ratings"]
+        ):
             raise SystemExit("MovieLens tables changed during the legacy load")
         if after["ratings"] != before["ratings"]:
             raise SystemExit("Discord ratings changed during the legacy load")
         grown = after["users"] - before["users"]
         if grown < 0 or grown > len(discord_rows) or after["users"] < len(discord_rows):
-            raise SystemExit(f"users count went from {before['users']} to {after['users']}")
+            raise SystemExit(
+                f"users count went from {before['users']} to {after['users']}"
+            )
         if after["legacy_discord_ratings"] != before["legacy_discord_ratings"] + added:
             raise SystemExit(
                 "legacy_discord_ratings is "
@@ -169,7 +178,9 @@ def main() -> None:
         after = file_fingerprints(ROOT)
         changed = [name for name, digest in before.items() if after[name] != digest]
         if changed:
-            raise SystemExit(f"stopped because these files changed: {', '.join(changed)}")
+            raise SystemExit(
+                f"stopped because these files changed: {', '.join(changed)}"
+            )
     print("left the MovieLens files, SQLite database, and discord.log unchanged")
 
 

@@ -36,7 +36,7 @@ RLS is enabled on every table in the migration.
 
 The per-person and per-server buckets for `!!recommend` and `!!chat` stay in process memory. They are not a table, and they are not shared with a second process. The optional daily cap reads `tokens_in` and `tokens_out` only. It does not read the prompt.
 
-The test suite creates and drops its own local database. It does not open a hosted URL, and it does not call OpenAI, Gemini, YouTube, or the GroupLens download.
+The test suite creates and drops its own local database. It does not open a hosted URL, and it does not call OpenAI, Gemini, YouTube, or the GroupLens download. GitHub Actions uses a `postgres:16` container whose password is `postgres` inside that job only. No project secret is stored in the workflow.
 
 ## Ratings that do not belong in one table
 

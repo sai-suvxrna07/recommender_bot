@@ -20,10 +20,16 @@ OPENAI_SDK_RETRIES = 2
 
 def backoff_seconds(attempt: int, jitter: float = 0) -> float:
     """0.5s, then 1s, then 2s, plus an optional jitter term."""
-    return 0.5 * (2 ** attempt) + jitter
+    return 0.5 * (2**attempt) + jitter
 
 
-def requests_get(url: str, params, timeout: float = EXTERNAL_TIMEOUT_SECONDS, attempts: int = EXTERNAL_ATTEMPTS, sleep=time.sleep):
+def requests_get(
+    url: str,
+    params,
+    timeout: float = EXTERNAL_TIMEOUT_SECONDS,
+    attempts: int = EXTERNAL_ATTEMPTS,
+    sleep=time.sleep,
+):
     """GET with a timeout. A 429 or a dropped connection is tried again."""
     last_error: Exception | None = None
     for attempt in range(attempts):

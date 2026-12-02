@@ -1,16 +1,16 @@
+import asyncio
 import logging
 import os
-import asyncio
 from datetime import datetime, timezone
 
 import discord
+import google.generativeai as genai
 import pandas as pd
-from surprise import Dataset, Reader, SVD
 from discord.ext import commands
+from dotenv import load_dotenv
 from fuzzywuzzy import process
 from openai import OpenAI
-from dotenv import load_dotenv
-import google.generativeai as genai
+from surprise import SVD, Dataset, Reader
 
 from db import (
     discord_model_user,
@@ -52,6 +52,7 @@ if not (OPENAI_API_KEY or "").strip():
         "OPENAI_API_KEY is not set. Copy .env.example to .env and set it."
     )
 
+
 def make_openai() -> OpenAI:
     """30s timeout. The SDK retries a 429 twice after the first attempt."""
     return OpenAI(
@@ -63,7 +64,9 @@ def make_openai() -> OpenAI:
 
 client = make_openai()
 
-CATALOG_UNAVAILABLE = "The movie catalog is unavailable right now. Please try again in a moment."
+CATALOG_UNAVAILABLE = (
+    "The movie catalog is unavailable right now. Please try again in a moment."
+)
 MODEL_NOT_LOADED = "The recommendation model is not loaded."
 
 
@@ -148,7 +151,10 @@ class Recommend(commands.Cog, name="recommend"):
                 partial_movie_title, self.movie_titles.keys(), score_cutoff=70
             )
             if not closest_match:
-                return False, "No close match found for the movie title. Please try again."
+                return (
+                    False,
+                    "No close match found for the movie title. Please try again.",
+                )
             print(closest_match[0])
             movie_title = closest_match[0]
             movie_id = self.movie_titles[movie_title]
@@ -181,7 +187,9 @@ class Recommend(commands.Cog, name="recommend"):
         name="add_rating",
         description="Add a movie rating for a Discord user.",
     )
-    async def add_rating_command(self, ctx: commands.Context, movie_title: str, rating: float):
+    async def add_rating_command(
+        self, ctx: commands.Context, movie_title: str, rating: float
+    ):
         success, message = await self.add_rating(ctx.author, movie_title, rating)
         await ctx.send(message)
 
@@ -211,12 +219,7 @@ class Recommend(commands.Cog, name="recommend"):
         # Create a thread with the initial user message
         thread = await asyncio.to_thread(
             client.beta.threads.create,
-            messages=[
-                {
-                    "role": "user",
-                    "content": partial_movie_name
-                }
-            ],
+            messages=[{"role": "user", "content": partial_movie_name}],
         )
 
         # Start a run with the assistant
@@ -237,7 +240,9 @@ class Recommend(commands.Cog, name="recommend"):
         print("OpenAI's response from the bot: ", assistant_response[0].text.value)
 
         # Process the assistant's response
-        closest_match = process.extractOne(assistant_response[0].text.value, self.movie_titles.keys(), score_cutoff=80)
+        closest_match = process.extractOne(
+            assistant_response[0].text.value, self.movie_titles.keys(), score_cutoff=80
+        )
         if not closest_match:
             embed = discord.Embed(
                 title="No close match found for the movie name. Please try again.",
@@ -247,7 +252,9 @@ class Recommend(commands.Cog, name="recommend"):
             return
 
         movie_name, movie_id = closest_match[0], self.movie_titles[closest_match[0]]
-        prediction = self.algo.predict(discord_model_user(discord_user_id), str(movie_id))
+        prediction = self.algo.predict(
+            discord_model_user(discord_user_id), str(movie_id)
+        )
         user = await get_discord_user(discord_user_id)
         if user is not None:
             try:
@@ -265,7 +272,9 @@ class Recommend(commands.Cog, name="recommend"):
 
         await ctx.send(embed=embed)
 
-    async def _record_openai_usage(self, ctx, openai_client, thread_id: str, run_id: str) -> None:
+    async def _record_openai_usage(
+        self, ctx, openai_client, thread_id: str, run_id: str
+    ) -> None:
         """Store token counts only when the run object includes them."""
         try:
             finished = await asyncio.to_thread(
@@ -293,10 +302,13 @@ class Recommend(commands.Cog, name="recommend"):
             messages = await asyncio.to_thread(
                 client.beta.threads.messages.list, thread_id=thread_id
             )
-            if len(messages.data) > 1:  # Assuming the first message is the user's and the second is the assistant's
+            if (
+                len(messages.data) > 1
+            ):  # Assuming the first message is the user's and the second is the assistant's
                 return messages.data[0].content  # Return the assistants content
 
         # Executes the discord command to provide a recommendation to the user based on a movie they appear to be asking about, requires user to already be registered via the add_user command
+
     @commands.hybrid_command(
         name="trailer",
         description="Get the trailer for a movie enter the title.",
@@ -306,24 +318,30 @@ class Recommend(commands.Cog, name="recommend"):
             await ctx.send(self.db_error)
             return
         # Find the closest match for the movie title
-        closest_match = process.extractOne(partial_movie_title, self.movie_titles.keys(), score_cutoff=70)
+        closest_match = process.extractOne(
+            partial_movie_title, self.movie_titles.keys(), score_cutoff=70
+        )
         if not closest_match:
-            await ctx.send("No close match found for the movie title. Please try again.")
+            await ctx.send(
+                "No close match found for the movie title. Please try again."
+            )
             return
 
         if not (YOUTUBE_API_KEY or "").strip():
-            await ctx.send("YOUTUBE_API_KEY is not set. Add it to .env and restart the bot.")
+            await ctx.send(
+                "YOUTUBE_API_KEY is not set. Add it to .env and restart the bot."
+            )
             return
 
         movie_title = closest_match[0]
         search_url = "https://www.googleapis.com/youtube/v3/search"
 
         params = {
-            'part': 'snippet',
-            'q': f"{movie_title} trailer",
-            'type': 'video',
-            'key': YOUTUBE_API_KEY,  # Use environment variable for API key
-            'maxResults': 1
+            "part": "snippet",
+            "q": f"{movie_title} trailer",
+            "type": "video",
+            "key": YOUTUBE_API_KEY,  # Use environment variable for API key
+            "maxResults": 1,
         }
 
         # Make the HTTP GET request to the YouTube Data API
@@ -332,15 +350,17 @@ class Recommend(commands.Cog, name="recommend"):
         # Check if the request was successful
         if response.status_code == 200:
             search_results = response.json()
-            items = search_results.get('items', [])
+            items = search_results.get("items", [])
 
             # Check if we found any results
             if items:
                 # Get the video ID of the first result
-                video_id = items[0]['id']['videoId']
+                video_id = items[0]["id"]["videoId"]
                 # Construct the URL to the video
                 video_url = f"https://www.youtube.com/watch?v={video_id}"
-                await ctx.send(f"Here is the link to the trailer for '{movie_title}': {video_url}")
+                await ctx.send(
+                    f"Here is the link to the trailer for '{movie_title}': {video_url}"
+                )
             else:
                 await ctx.send("No trailer found.")
         else:
@@ -352,7 +372,9 @@ class Recommend(commands.Cog, name="recommend"):
     )
     async def chat(self, ctx: commands.Context, user_input: str):
         if not (GEMINI_API_KEY or "").strip():
-            await ctx.send("GEMINI_API_KEY is not set. Add it to .env and restart the bot.")
+            await ctx.send(
+                "GEMINI_API_KEY is not set. Add it to .env and restart the bot."
+            )
             return
         await self.guard_llm(ctx)
         ctx.llm_provider = "gemini"
@@ -393,7 +415,10 @@ class Recommend(commands.Cog, name="recommend"):
         response = await asyncio.to_thread(
             chat_session.send_message,
             user_input,
-            request_options={"timeout": EXTERNAL_TIMEOUT_SECONDS, "retry": gemini_retry},
+            request_options={
+                "timeout": EXTERNAL_TIMEOUT_SECONDS,
+                "retry": gemini_retry,
+            },
         )
         usage = getattr(response, "usage_metadata", None)
         if usage is not None:

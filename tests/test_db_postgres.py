@@ -6,7 +6,15 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, DataError, IntegrityError, InterfaceError, InvalidRequestError, OperationalError, ProgrammingError
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    IntegrityError,
+    InterfaceError,
+    InvalidRequestError,
+    OperationalError,
+    ProgrammingError,
+)
 
 from command_log import write_command_log
 from db import (
@@ -19,6 +27,7 @@ from db import (
     Rating,
     Recommendation,
     User,
+    _write,
     count_table,
     discord_user_is_registered,
     ensure_discord_user,
@@ -40,7 +49,6 @@ from db import (
     upsert_movielens_rating,
     upsert_movielens_ratings,
     upsert_movies,
-    _write,
 )
 from tests.conftest import admin_sql
 
@@ -55,9 +63,9 @@ def test_database_url_shapes():
     assert normalize_database_url("postgres://bot:placeholder@localhost/db").startswith(
         "postgresql+asyncpg://"
     )
-    assert normalize_database_url("postgresql+asyncpg://bot:placeholder@localhost/db").startswith(
-        "postgresql+asyncpg://"
-    )
+    assert normalize_database_url(
+        "postgresql+asyncpg://bot:placeholder@localhost/db"
+    ).startswith("postgresql+asyncpg://")
     with pytest.raises(RuntimeError, match="postgresql"):
         normalize_database_url("mysql://bot:placeholder@localhost/db")
 
@@ -84,7 +92,9 @@ async def test_movies_and_baseline_ratings_replace_on_conflict(db_ready):
     movie_id = next_movie()
     assert await upsert_movies([]) == 0
     assert await upsert_movielens_ratings([]) == 0
-    await upsert_movie(movie_id, "First Title", 1999, ["Drama"], "http://example.test/1")
+    await upsert_movie(
+        movie_id, "First Title", 1999, ["Drama"], "http://example.test/1"
+    )
     await upsert_movies(
         [
             {
@@ -258,7 +268,12 @@ async def test_command_log_and_daily_token_sum(db_ready):
     assert by_command["ping"][2] is None
     start = datetime.now(timezone.utc) - timedelta(minutes=5)
     assert await llm_tokens_since(discord_id, start) == 12
-    assert await llm_tokens_since(discord_id, datetime.now(timezone.utc) + timedelta(days=1)) == 0
+    assert (
+        await llm_tokens_since(
+            discord_id, datetime.now(timezone.utc) + timedelta(days=1)
+        )
+        == 0
+    )
     assert await llm_tokens_since("someone-else-" + discord_id, start) == 0
 
 
@@ -268,7 +283,9 @@ async def test_deleting_a_user_cascades_and_the_bot_role_cannot_delete(db_ready)
     discord_id = uuid.uuid4().hex
     user_id = await upsert_discord_user(discord_id, "Ada")
     await upsert_discord_rating(user_id, movie_id, "4.0")
-    await insert_recommendation(user_id, movie_id, "svd", score="3.5", prompt_version=None)
+    await insert_recommendation(
+        user_id, movie_id, "svd", score="3.5", prompt_version=None
+    )
     await insert_interaction_log(user_id, "recommend", "ok")
     await insert_legacy_discord_rating(discord_id, 1, movie_id, "9.0", 0)
 
@@ -288,7 +305,9 @@ async def test_deleting_a_user_cascades_and_the_bot_role_cannot_delete(db_ready)
         await _write(delete_user)
     assert await get_discord_user(discord_id) is not None
 
-    admin_sql(db_ready["name"], f"delete from users where discord_user_id = '{discord_id}'")
+    admin_sql(
+        db_ready["name"], f"delete from users where discord_user_id = '{discord_id}'"
+    )
     assert await get_discord_user(discord_id) is None
 
     async def child_counts(session):
@@ -337,16 +356,25 @@ def test_constraint_errors_are_not_transient():
     from db import is_transient_db_error
 
     assert is_transient_db_error(DataError("stmt", {}, Exception("bad"))) is False
-    assert is_transient_db_error(ProgrammingError("stmt", {}, Exception("bad"))) is False
+    assert (
+        is_transient_db_error(ProgrammingError("stmt", {}, Exception("bad"))) is False
+    )
     assert is_transient_db_error(InvalidRequestError("bad")) is False
-    assert is_transient_db_error(InterfaceError("stmt", {}, Exception("closed"))) is True
-    assert is_transient_db_error(OperationalError("stmt", {}, TimeoutError("timed out"))) is True
+    assert (
+        is_transient_db_error(InterfaceError("stmt", {}, Exception("closed"))) is True
+    )
+    assert (
+        is_transient_db_error(OperationalError("stmt", {}, TimeoutError("timed out")))
+        is True
+    )
 
 
 async def test_retries_stop_after_three_transient_failures():
     from db import is_transient_db_error, run_with_retry
 
-    invalidated = DBAPIError("stmt", {}, Exception("dropped"), connection_invalidated=True)
+    invalidated = DBAPIError(
+        "stmt", {}, Exception("dropped"), connection_invalidated=True
+    )
     assert is_transient_db_error(invalidated) is True
     assert is_transient_db_error(TimeoutError("timed out")) is True
     assert is_transient_db_error(ConnectionError("reset")) is True

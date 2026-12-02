@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Discord account id already stored in ml-100k/u.user. It is not a bot token."
+regexes = ['''766710156926386178''']

@@ -6,6 +6,7 @@ import os
 import subprocess
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
@@ -18,21 +19,33 @@ os.environ.setdefault("GEMINI_API_KEY", "test-placeholder")
 os.environ.setdefault("DISCORD_TOKEN", "test-placeholder")
 
 
-def _psql(sql: str, database: str = "postgres") -> None:
-    subprocess.run(
-        [
-            "sudo",
-            "-u",
-            "postgres",
-            "psql",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            database,
-            "-c",
-            sql,
-        ],
-        check=True,
+def admin_base_url() -> str | None:
+    """Superuser URL for CI. Unset means the local ``sudo -u postgres`` peer login."""
+    url = (os.getenv("RECOMMENDER_TEST_ADMIN_URL") or "").strip()
+    return url or None
+
+
+def database_url_for(admin_url: str, database: str) -> str:
+    """Same login as ``admin_url``, with the database name replaced."""
+    parts = urlsplit(admin_url)
+    if parts.scheme not in {"postgresql", "postgres"} or not parts.netloc:
+        raise RuntimeError("RECOMMENDER_TEST_ADMIN_URL must be a postgresql URL.")
+    return urlunsplit((parts.scheme, parts.netloc, "/" + database, "", ""))
+
+
+def _psql_command(database: str) -> list[str]:
+    admin = admin_base_url()
+    if admin is None:
+        return ["sudo", "-u", "postgres", "psql", "-d", database]
+    return ["psql", database_url_for(admin, database)]
+
+
+def _psql(
+    sql: str, database: str = "postgres", *, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [*_psql_command(database), "-v", "ON_ERROR_STOP=1", "-c", sql],
+        check=check,
         capture_output=True,
         text=True,
     )
@@ -45,22 +58,30 @@ def create_disposable() -> dict[str, str]:
     password = uuid.uuid4().hex
     _psql(f"create role {role} login password '{password}' inherit;")
     try:
-        subprocess.run(
-            ["sudo", "-u", "postgres", "createdb", "-O", "postgres", name],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            [
+        admin = admin_base_url()
+        if admin is None:
+            create_command = [
                 "sudo",
                 "-u",
                 "postgres",
-                "psql",
+                "createdb",
+                "-O",
+                "postgres",
+                name,
+            ]
+        else:
+            create_command = [
+                "createdb",
+                "--maintenance-db",
+                database_url_for(admin, "postgres"),
+                name,
+            ]
+        subprocess.run(create_command, check=True, capture_output=True, text=True)
+        subprocess.run(
+            [
+                *_psql_command(name),
                 "-v",
                 "ON_ERROR_STOP=1",
-                "-d",
-                name,
                 "-f",
                 str(ROOT / "supabase" / "migrations" / "0001_init.sql"),
             ],
@@ -81,44 +102,33 @@ def create_disposable() -> dict[str, str]:
 
 
 def destroy_disposable(info: dict[str, str]) -> None:
-    subprocess.run(
-        ["sudo", "-u", "postgres", "dropdb", "--if-exists", "--force", info["name"]],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    subprocess.run(
-        [
+    admin = admin_base_url()
+    if admin is None:
+        drop_command = [
             "sudo",
             "-u",
             "postgres",
-            "psql",
-            "-d",
-            "postgres",
-            "-c",
-            f"drop role if exists {info['role']};",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+            "dropdb",
+            "--if-exists",
+            "--force",
+            info["name"],
+        ]
+    else:
+        drop_command = [
+            "dropdb",
+            "--maintenance-db",
+            database_url_for(admin, "postgres"),
+            "--if-exists",
+            "--force",
+            info["name"],
+        ]
+    subprocess.run(drop_command, check=False, capture_output=True, text=True)
+    _psql(f"drop role if exists {info['role']};", check=False)
 
 
 def admin_sql(database: str, sql: str) -> str:
     result = subprocess.run(
-        [
-            "sudo",
-            "-u",
-            "postgres",
-            "psql",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            database,
-            "-At",
-            "-c",
-            sql,
-        ],
+        [*_psql_command(database), "-v", "ON_ERROR_STOP=1", "-At", "-c", sql],
         check=True,
         capture_output=True,
         text=True,

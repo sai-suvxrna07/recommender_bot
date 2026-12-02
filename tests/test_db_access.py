@@ -33,6 +33,22 @@ def _python_files():
         yield path
 
 
+def test_ci_admin_url_keeps_the_login_and_changes_the_database():
+    from tests.conftest import database_url_for
+
+    assert (
+        database_url_for(
+            "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
+            "recommender_ci",
+        )
+        == "postgresql://postgres:postgres@127.0.0.1:5432/recommender_ci"
+    )
+    with pytest.raises(RuntimeError, match="postgresql"):
+        database_url_for(
+            "mysql://postgres:postgres@127.0.0.1:5432/postgres", "recommender_ci"
+        )
+
+
 def test_python_sources_do_not_build_sql_strings():
     failures = []
     for path in _python_files():
@@ -59,7 +75,9 @@ def test_pool_is_small_and_pooler_disables_statement_cache():
 def test_migrations_reject_the_transaction_pooler():
     assert_direct_database_url("postgresql://bot:placeholder@db.example:5432/postgres")
     with pytest.raises(RuntimeError, match="5432"):
-        assert_direct_database_url("postgresql://bot:placeholder@db.example:6543/postgres")
+        assert_direct_database_url(
+            "postgresql://bot:placeholder@db.example:6543/postgres"
+        )
 
 
 def test_constraint_violations_are_not_retried():
@@ -72,9 +90,10 @@ def test_constraint_violations_are_not_retried():
     with pytest.raises(IntegrityError):
         asyncio.run(run_with_retry(fail))
     assert calls["count"] == 1
-    assert is_transient_db_error(
-        IntegrityError("statement", {}, Exception("duplicate"))
-    ) is False
+    assert (
+        is_transient_db_error(IntegrityError("statement", {}, Exception("duplicate")))
+        is False
+    )
 
 
 def test_transient_errors_retry_then_succeed():

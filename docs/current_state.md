@@ -188,3 +188,9 @@ OpenAI calls use a 30 second timeout. The OpenAI SDK retries a 429 twice after t
 A second Discord rating for the same movie replaces the row. A rating outside a table's check is rejected. Deleting a user as a superuser removes that user's `ratings`, `recommendations`, `interaction_logs`, and `notifications`. The bot role cannot delete. A `legacy_discord_ratings` row has no user foreign key, so it stays. Running the two load scripts again adds 0 rows.
 
 On 1 December 2026 the command reported 57 passed. Coverage.py reported 94.52% line coverage: 1204 statements, 66 missed, on `db`, `scripts`, `limits`, `command_log`, `external_calls`, and `cogs.recommend`.
+
+## 10. CI
+
+`.github/workflows/ci.yml` runs on push and pull request. `scikit-surprise==1.1.3` publishes a source distribution only, and that source does not build on CPython 3.12, so the job installs it from conda-forge and installs `requirements.txt` with pip. `ruff==0.17.6` checks rules `E`, `F`, and `I`, and checks formatting. A `postgres:16` service container receives `supabase/migrations/0001_init.sql`, then pytest runs with `--cov-fail-under=80` and uploads `coverage.xml`. Gitleaks 8.28.0 scans the checkout. The container password is `postgres` and is not a project secret.
+
+After the Ruff format, the same local command on 1 December 2026 reported 58 passed and 94.36% line coverage (1205 statements, 68 missed). The extra test checks the CI admin URL. `cogs/moderation.py` bare `except` clauses now catch `Exception`.

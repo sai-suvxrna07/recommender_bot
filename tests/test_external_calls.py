@@ -13,7 +13,12 @@ def test_connection_errors_retry_then_raise(monkeypatch):
 
     monkeypatch.setattr("external_calls.requests.get", fail)
     with pytest.raises(requests.ConnectionError):
-        requests_get("https://example.test/trailer", {"q": "x"}, attempts=3, sleep=lambda _s: None)
+        requests_get(
+            "https://example.test/trailer",
+            {"q": "x"},
+            attempts=3,
+            sleep=lambda _s: None,
+        )
 
 
 def test_a_final_429_is_returned(monkeypatch):
@@ -74,7 +79,9 @@ async def test_aiohttp_retries_a_429_and_a_dropped_connection(monkeypatch):
 
     monkeypatch.setattr("external_calls.aiohttp.ClientSession", build)
     monkeypatch.setattr("external_calls.asyncio.sleep", quick)
-    status, content_type, body = await aiohttp_get("https://example.test/fact", attempts=3)
+    status, content_type, body = await aiohttp_get(
+        "https://example.test/fact", attempts=3
+    )
     assert status == 200
     assert content_type == "application/json"
     assert body == b'{"ok": true}'

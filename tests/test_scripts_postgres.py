@@ -90,7 +90,9 @@ def test_clean_file_helpers_do_not_touch_the_network(tmp_path, monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    monkeypatch.setattr(load_mod.urllib.request, "urlopen", lambda *_a, **_k: Response())
+    monkeypatch.setattr(
+        load_mod.urllib.request, "urlopen", lambda *_a, **_k: Response()
+    )
     destination = tmp_path / "u.data"
     load_mod._fetch_grouplens_u_data(destination)
     assert destination.read_text(encoding="ascii") == "1\t2\t3\t4\n"
@@ -109,7 +111,9 @@ def test_clean_file_helpers_do_not_touch_the_network(tmp_path, monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    monkeypatch.setattr(load_mod.urllib.request, "urlopen", lambda *_a, **_k: EmptyResponse())
+    monkeypatch.setattr(
+        load_mod.urllib.request, "urlopen", lambda *_a, **_k: EmptyResponse()
+    )
     with pytest.raises(RuntimeError, match="u.data"):
         load_mod._fetch_grouplens_u_data(tmp_path / "missing.data")
 
@@ -128,12 +132,15 @@ def test_clean_file_helpers_do_not_touch_the_network(tmp_path, monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    monkeypatch.setattr(load_mod.urllib.request, "urlopen", lambda *_a, **_k: TwoResponse())
+    monkeypatch.setattr(
+        load_mod.urllib.request, "urlopen", lambda *_a, **_k: TwoResponse()
+    )
     with pytest.raises(RuntimeError, match="one u.data"):
         load_mod._fetch_grouplens_u_data(tmp_path / "two.data")
 
-    from scripts.movielens_files import RatingRow
     from decimal import Decimal
+
+    from scripts.movielens_files import RatingRow
 
     short = [
         RatingRow(1, 1, 1, Decimal("5"), 1),
@@ -186,7 +193,14 @@ def test_load_and_legacy_are_idempotent(script_database, tmp_path):
     database = script_database["name"]
 
     dry = _run(
-        ["scripts/load_movielens.py", "--dry-run", "--seed", "0", "--clean-u-data", str(clean)],
+        [
+            "scripts/load_movielens.py",
+            "--dry-run",
+            "--seed",
+            "0",
+            "--clean-u-data",
+            str(clean),
+        ],
         env,
     )
     assert dry.returncode == 0, _show(dry, password)

@@ -1,4 +1,4 @@
-""""
+""" "
 Copyright © Krypton 2019-2023 - https://github.com/kkrypt0nn (https://krypton.ninja)
 Description:
 🐍 A simple template to start to code your own and personalized discord bot in Python programming language.
@@ -6,12 +6,12 @@ Description:
 Version: 6.1.0
 """
 
+import datetime
 import json
 import platform
 import random
 
 import discord
-import datetime
 from discord import app_commands
 from discord.ext import commands
 from discord.ext.commands import Context
@@ -199,7 +199,7 @@ class General(commands.Cog, name="general"):
         :param context: The hybrid command context.
         """
         embed = discord.Embed(
-            description=f"Join the support server for the bot by clicking [here](https://discord.gg/mTBrXyWxAF).",
+            description="Join the support server for the bot by clicking [here](https://discord.gg/mTBrXyWxAF).",
             color=0xD75BF4,
         )
         try:
@@ -280,8 +280,10 @@ class General(commands.Cog, name="general"):
             )
         await context.send(embed=embed)
 
-    @commands.hybrid_command(name='hello', description="Greets the user based on the time of day.")
-    async def hello(self, context:Context) -> None:
+    @commands.hybrid_command(
+        name="hello", description="Greets the user based on the time of day."
+    )
+    async def hello(self, context: Context) -> None:
         current_time = datetime.now().hour
 
         if 5 < current_time < 12:

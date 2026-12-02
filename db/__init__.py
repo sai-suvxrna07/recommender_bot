@@ -21,12 +21,13 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TypeVar
 
 from dotenv import load_dotenv
 from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, Text, func, select
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert as pg_insert
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import (
     DataError,
@@ -245,11 +246,17 @@ def database_url() -> str:
 
 def is_transient_db_error(exc: BaseException) -> bool:
     """True for dropped connections and timeouts. False for constraint failures."""
-    if isinstance(exc, (IntegrityError, DataError, ProgrammingError, InvalidRequestError)):
+    if isinstance(
+        exc, (IntegrityError, DataError, ProgrammingError, InvalidRequestError)
+    ):
         return False
-    if isinstance(exc, DBAPIError) and bool(getattr(exc, "connection_invalidated", False)):
+    if isinstance(exc, DBAPIError) and bool(
+        getattr(exc, "connection_invalidated", False)
+    ):
         return True
-    return isinstance(exc, (OperationalError, InterfaceError, TimeoutError, ConnectionError))
+    return isinstance(
+        exc, (OperationalError, InterfaceError, TimeoutError, ConnectionError)
+    )
 
 
 def friendly_db_message(exc: BaseException) -> str:

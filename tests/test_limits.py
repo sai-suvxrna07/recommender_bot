@@ -1,6 +1,7 @@
 """Rate limits, cooldown text, and HTTP retry. No database and no network."""
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -8,15 +9,14 @@ import pytest
 from command_log import status_for, token_count
 from external_calls import EXTERNAL_TIMEOUT_SECONDS, backoff_seconds, requests_get
 from limits import (
-    LlmLimiter,
-    LlmRateLimit,
     USER_CAPACITY,
     USER_WINDOW_SECONDS,
+    LlmLimiter,
+    LlmRateLimit,
     cooldown_phrase,
     parse_daily_budget,
     seconds_until_utc_midnight,
 )
-from datetime import datetime, timezone
 
 
 def test_a_person_gets_five_calls_per_minute_and_a_denial_does_not_consume():
@@ -91,7 +91,9 @@ def test_a_429_is_retried_until_a_later_response(monkeypatch):
         return Response(200)
 
     monkeypatch.setattr("external_calls.requests.get", fake_get)
-    response = requests_get("https://example.test", {"q": "trailer"}, sleep=lambda _seconds: None)
+    response = requests_get(
+        "https://example.test", {"q": "trailer"}, sleep=lambda _seconds: None
+    )
     assert response.status_code == 200
     assert calls["n"] == 3
     assert calls["timeout"] == EXTERNAL_TIMEOUT_SECONDS

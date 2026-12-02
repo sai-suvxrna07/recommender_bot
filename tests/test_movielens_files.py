@@ -33,7 +33,9 @@ def test_local_u_data_is_baseline_plus_four_legacy_rows_and_one_bad_line():
     )
     assert len(baseline) == 99999
     assert bad_lines == [100000]
-    assert [(row.user_id, row.movie_id, row.rating, row.timestamp) for row in legacy] == [
+    assert [
+        (row.user_id, row.movie_id, row.rating, row.timestamp) for row in legacy
+    ] == [
         (1, 184, Decimal("9.0"), 0),
         (1, 520, Decimal("9.0"), 0),
         (1, 64, Decimal("8.0"), 0),
@@ -53,7 +55,9 @@ def test_toy_story_genres_and_year():
     assert toy_story["title"] == "Toy Story (1995)"
     assert toy_story["year"] == 1995
     assert toy_story["genres"] == ["Animation", "Children's", "Comedy"]
-    assert toy_story["imdb_url"] == "http://us.imdb.com/M/title-exact?Toy%20Story%20(1995)"
+    assert (
+        toy_story["imdb_url"] == "http://us.imdb.com/M/title-exact?Toy%20Story%20(1995)"
+    )
 
 
 def test_discord_row_is_separate_from_the_943_grouplens_users():
@@ -103,7 +107,9 @@ def test_disagreement_uses_the_line_number():
 
 def test_a_broken_line_is_the_grouplens_line_missing_locally():
     clean = read_clean_ratings("1\t10\t5\t100\n2\t11\t3\t101\n", 2)
-    local, legacy, bad_lines = split_local_ratings("1\t10\t5\t100\nnot-a-rating\n1\t12\t9\t0\n")
+    local, legacy, bad_lines = split_local_ratings(
+        "1\t10\t5\t100\nnot-a-rating\n1\t12\t9\t0\n"
+    )
     assert bad_lines == [2]
     assert len(legacy) == 1
     assert clean_lines_missing_locally(local, clean) == [2]
@@ -112,6 +118,8 @@ def test_a_broken_line_is_the_grouplens_line_missing_locally():
 
 def test_warns_are_empty_and_the_log_has_five_commands():
     assert warn_row_count(ROOT / "database" / "database.db") == 0
-    commands, other = command_log_counts((ROOT / "discord.log").read_text(encoding="utf-8"))
+    commands, other = command_log_counts(
+        (ROOT / "discord.log").read_text(encoding="utf-8")
+    )
     assert commands == 5
     assert other > 0

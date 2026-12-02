@@ -14,7 +14,9 @@ def status_for(error: BaseException | None) -> str:
     """Map a command outcome to the interaction_logs status check."""
     if error is None:
         return "ok"
-    if isinstance(error, commands.CommandOnCooldown) or getattr(error, "rate_limited", False):
+    if isinstance(error, commands.CommandOnCooldown) or getattr(
+        error, "rate_limited", False
+    ):
         return "rate_limited"
     return "error"
 

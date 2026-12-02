@@ -74,7 +74,9 @@ def _fetch_grouplens_u_data(destination: Path) -> None:
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         member = "ml-100k/u.data"
         if member not in archive.namelist():
-            candidates = [name for name in archive.namelist() if name.endswith("u.data")]
+            candidates = [
+                name for name in archive.namelist() if name.endswith("u.data")
+            ]
             if len(candidates) != 1:
                 raise RuntimeError("the GroupLens zip does not contain one u.data file")
             member = candidates[0]
@@ -163,12 +165,16 @@ async def _run(args: argparse.Namespace) -> None:
         (ROOT / "ml-100k" / "u.genre").read_text(encoding="ascii"),
     )
     if len(movies) != info["items"]:
-        raise SystemExit(f"u.item has {len(movies)} movies; u.info says {info['items']}")
+        raise SystemExit(
+            f"u.item has {len(movies)} movies; u.info says {info['items']}"
+        )
     missing_year = [movie for movie in movies if movie["year"] is None]
     clean, clean_path = _clean_ratings(args.clean_u_data, info["ratings"])
     duplicates = duplicate_pairs(clean)
     if duplicates:
-        raise SystemExit(f"the GroupLens file has {duplicates} repeated user/movie pairs")
+        raise SystemExit(
+            f"the GroupLens file has {duplicates} repeated user/movie pairs"
+        )
     distinct_users = len({row.user_id for row in clean})
     if distinct_users != info["users"]:
         raise SystemExit(
@@ -248,7 +254,10 @@ async def _run(args: argparse.Namespace) -> None:
         for name in ("users", "ratings", "legacy_discord_ratings"):
             if after[name] != before[name]:
                 raise SystemExit(f"{name} changed from {before[name]} to {after[name]}")
-        if after["movies"] != info["items"] or after["movielens_ratings"] != info["ratings"]:
+        if (
+            after["movies"] != info["items"]
+            or after["movielens_ratings"] != info["ratings"]
+        ):
             raise SystemExit(
                 f"counts are movies={after['movies']} ratings={after['movielens_ratings']}; "
                 f"u.info says {info['items']} movies and {info['ratings']} ratings"
@@ -285,7 +294,9 @@ def main() -> None:
         after = file_fingerprints(ROOT)
         changed = [name for name, digest in before.items() if after[name] != digest]
         if changed:
-            raise SystemExit(f"stopped because these files changed: {', '.join(changed)}")
+            raise SystemExit(
+                f"stopped because these files changed: {', '.join(changed)}"
+            )
     print("left the MovieLens files, SQLite database, and discord.log unchanged")
 
 

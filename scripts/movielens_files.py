@@ -107,12 +107,16 @@ def read_clean_ratings(text: str, expected: int) -> list[RatingRow]:
     for line_number, line in enumerate(text.splitlines(), start=1):
         row = parse_rating_fields(line, line_number)
         if row is None or row.timestamp == 0:
-            raise ValueError(f"clean u.data line {line_number} is not a baseline rating")
+            raise ValueError(
+                f"clean u.data line {line_number} is not a baseline rating"
+            )
         if row.rating < Decimal("1.0") or row.rating > Decimal("5.0"):
             raise ValueError(f"clean u.data line {line_number} rating is {row.rating}")
         rows.append(row)
     if len(rows) != expected:
-        raise ValueError(f"clean u.data has {len(rows)} ratings; u.info says {expected}")
+        raise ValueError(
+            f"clean u.data has {len(rows)} ratings; u.info says {expected}"
+        )
     return rows
 
 
@@ -127,7 +131,9 @@ def baseline_disagreements(local: list[RatingRow], clean: list[RatingRow]) -> li
     return mismatched
 
 
-def clean_lines_missing_locally(local: list[RatingRow], clean: list[RatingRow]) -> list[int]:
+def clean_lines_missing_locally(
+    local: list[RatingRow], clean: list[RatingRow]
+) -> list[int]:
     present = {row.line_number for row in local}
     return [row.line_number for row in clean if row.line_number not in present]
 

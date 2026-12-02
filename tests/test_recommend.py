@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from surprise import SVD as RealSVD
 
-from limits import LlmLimiter, LlmRateLimit, BudgetConfigError
+from limits import BudgetConfigError, LlmLimiter, LlmRateLimit
 
 
 class FakeContent:
@@ -103,7 +103,11 @@ def _install_client(monkeypatch, recommend, client):
 
 def test_svd_with_a_fixed_seed_repeats_the_same_estimate(monkeypatch):
     recommend = _module()
-    monkeypatch.setattr(recommend, "SVD", lambda *args, **kwargs: RealSVD(n_factors=2, n_epochs=5, random_state=0))
+    monkeypatch.setattr(
+        recommend,
+        "SVD",
+        lambda *args, **kwargs: RealSVD(n_factors=2, n_epochs=5, random_state=0),
+    )
     cog = recommend.Recommend(SimpleNamespace())
     rows = [("1", "10", 5.0), ("1", "11", 1.0), ("2", "10", 4.0), ("2", "11", 2.0)]
     cog._fit(rows)
@@ -114,7 +118,9 @@ def test_svd_with_a_fixed_seed_repeats_the_same_estimate(monkeypatch):
     assert cog._fitted is False
 
 
-async def test_recommend_stores_the_svd_score_from_the_fake_client(db_ready, monkeypatch):
+async def test_recommend_stores_the_svd_score_from_the_fake_client(
+    db_ready, monkeypatch
+):
     from db import get_discord_user, upsert_discord_user, upsert_movie
 
     recommend = _module()
@@ -142,6 +148,7 @@ async def test_recommend_stores_the_svd_score_from_the_fake_client(db_ready, mon
     assert user is not None
 
     from sqlalchemy import text
+
     from db import _write
 
     async def stored(session):
@@ -179,7 +186,9 @@ async def test_an_unregistered_recommend_does_not_call_openai(monkeypatch):
     assert not hasattr(ctx, "llm_provider")
 
 
-async def test_recommend_stops_for_a_missing_catalog_a_limit_and_a_bad_budget(monkeypatch):
+async def test_recommend_stops_for_a_missing_catalog_a_limit_and_a_bad_budget(
+    monkeypatch,
+):
     recommend = _module()
     client = FakeOpenAI(["Toy Story (1995)"])
     _install_client(monkeypatch, recommend, client)
@@ -231,7 +240,9 @@ async def test_no_assistant_text_and_a_miss_still_record_usage(monkeypatch):
     cog._fitted = True
     cog.algo = SimpleNamespace(predict=lambda _user, _item: SimpleNamespace(est=3.0))
 
-    empty = FakeOpenAI(["only the user"], usage=SimpleNamespace(prompt_tokens=2, completion_tokens=0))
+    empty = FakeOpenAI(
+        ["only the user"], usage=SimpleNamespace(prompt_tokens=2, completion_tokens=0)
+    )
     _install_client(monkeypatch, recommend, empty)
     ctx = Ctx("9003")
     await cog.recommend.callback(cog, ctx, partial_movie_name="toy")
@@ -267,7 +278,10 @@ async def test_a_failed_recommendation_insert_still_sends_the_embed(monkeypatch)
     monkeypatch.setattr(recommend, "discord_user_is_registered", registered)
     monkeypatch.setattr(recommend, "get_discord_user", user)
     monkeypatch.setattr(recommend, "insert_recommendation", fail)
-    client = FakeOpenAI(["Toy Story (1995)", "user"], usage=SimpleNamespace(prompt_tokens=-1, completion_tokens="x"))
+    client = FakeOpenAI(
+        ["Toy Story (1995)", "user"],
+        usage=SimpleNamespace(prompt_tokens=-1, completion_tokens="x"),
+    )
     _install_client(monkeypatch, recommend, client)
     cog = recommend.Recommend(SimpleNamespace())
     cog.movie_titles = {"Toy Story (1995)": 1}
@@ -281,8 +295,9 @@ async def test_a_failed_recommendation_insert_still_sends_the_embed(monkeypatch)
 
 
 async def test_add_user_and_add_rating_round_trip(db_ready, monkeypatch):
-    from db import upsert_movie, upsert_movielens_rating
     from datetime import datetime, timezone
+
+    from db import upsert_movie, upsert_movielens_rating
 
     recommend = _module()
     monkeypatch.setattr(recommend, "llm_limiter", _limiter())
@@ -322,9 +337,9 @@ async def test_add_user_and_add_rating_round_trip(db_ready, monkeypatch):
 async def test_a_rating_stays_when_the_retrain_fails(db_ready, monkeypatch):
     from datetime import datetime, timezone
 
-    from db import upsert_movie, upsert_movielens_rating
     from sqlalchemy import text
-    from db import _write
+
+    from db import _write, upsert_movie, upsert_movielens_rating
 
     recommend = _module()
     movie_id = 150_004
@@ -477,7 +492,9 @@ async def test_setup_keeps_the_cog_when_the_catalog_fails(monkeypatch):
     monkeypatch.setattr(recommend, "movie_catalog", catalog)
     monkeypatch.setattr(recommend, "training_ratings", rows)
     monkeypatch.setattr(
-        recommend, "SVD", lambda *args, **kwargs: RealSVD(n_factors=2, n_epochs=2, random_state=1)
+        recommend,
+        "SVD",
+        lambda *args, **kwargs: RealSVD(n_factors=2, n_epochs=2, random_state=1),
     )
     bot = Bot()
     await recommend.setup(bot)

@@ -2,7 +2,10 @@
 
 <p align="center">
   <a href="https://github.com/kkrypt0nn/Python-Discord-Bot-Template/blob/main/LICENSE.md"><img src="https://img.shields.io/github/license/kkrypt0nn/Python-Discord-Bot-Template"></a>
+  <a href="https://github.com/sai-suvxrna07/recommender_bot/actions/workflows/ci.yml"><img src="https://github.com/sai-suvxrna07/recommender_bot/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
+
+Line coverage on `db`, `scripts`, `limits`, `command_log`, `external_calls`, and `cogs.recommend` was **94.36%** on 1 December 2026 (`python -m pytest --cov-fail-under=80`: 58 passed, 1205 statements, 68 missed).
 
 
 ## Setup

@@ -65,7 +65,9 @@ class TokenBucket:
 
     def _refill(self, now: float) -> None:
         elapsed = max(0.0, now - self._updated)
-        self._tokens = min(self.capacity, self._tokens + elapsed * self.refill_per_second)
+        self._tokens = min(
+            self.capacity, self._tokens + elapsed * self.refill_per_second
+        )
         self._updated = now
 
     def retry_after(self, now: float | None = None) -> float:
@@ -111,21 +113,27 @@ class LlmLimiter:
     def _user_bucket(self, user_id: str) -> TokenBucket:
         bucket = self._users.get(user_id)
         if bucket is None:
-            bucket = TokenBucket(self.user_capacity, self.user_window_seconds, self.clock)
+            bucket = TokenBucket(
+                self.user_capacity, self.user_window_seconds, self.clock
+            )
             self._users[user_id] = bucket
         return bucket
 
     def _guild_bucket(self, guild_id: str) -> TokenBucket:
         bucket = self._guilds.get(guild_id)
         if bucket is None:
-            bucket = TokenBucket(self.guild_capacity, self.guild_window_seconds, self.clock)
+            bucket = TokenBucket(
+                self.guild_capacity, self.guild_window_seconds, self.clock
+            )
             self._guilds[guild_id] = bucket
         return bucket
 
     def allow(self, user_id: str, guild_id: str | None) -> LimitDecision:
         """Take a user token and, in a server, a guild token. A denial takes neither."""
         user_wait = self._user_bucket(user_id).retry_after()
-        guild_wait = 0.0 if guild_id is None else self._guild_bucket(guild_id).retry_after()
+        guild_wait = (
+            0.0 if guild_id is None else self._guild_bucket(guild_id).retry_after()
+        )
         if user_wait > 0 or guild_wait > 0:
             if guild_id is not None and guild_wait >= user_wait and guild_wait > 0:
                 return LimitDecision(False, guild_wait, "guild")
