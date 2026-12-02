@@ -194,3 +194,7 @@ On 1 December 2026 the command reported 57 passed. Coverage.py reported 94.52% l
 `.github/workflows/ci.yml` runs on push and pull request. `scikit-surprise==1.1.3` publishes a source distribution only, and that source does not build on CPython 3.12, so the job installs it from conda-forge and installs `requirements.txt` with pip. `ruff==0.17.6` checks rules `E`, `F`, and `I`, and checks formatting. A `postgres:16` service container receives `supabase/migrations/0001_init.sql`, then pytest runs with `--cov-fail-under=80` and uploads `coverage.xml`. Gitleaks 8.28.0 scans the checkout. The container password is `postgres` and is not a project secret.
 
 After the Ruff format, the same local command on 1 December 2026 reported 58 passed and 94.36% line coverage (1205 statements, 68 missed). The extra test checks the CI admin URL. `cogs/moderation.py` bare `except` clauses now catch `Exception`.
+
+## 11. README
+
+The README now matches this note. The conda env name is `discord_bot`. The code does not set an OpenAI model. `!!chat` is the only Gemini call, model `gemini-1.5-flash`. `google-generativeai` and `requests` are imported and are still not pinned. The MovieLens terms in `ml-100k/README` are separate from the Apache 2.0 license on the code.
