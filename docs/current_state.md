@@ -145,7 +145,7 @@ MovieLens contributes 943 baseline users in `u.user`. Those are GroupLens resear
 
 ## 5. Why a checkout does not boot the bot by itself
 
-Startup requires `DISCORD_TOKEN`, `OPENAI_API_KEY`, `OPENAI_ASSISTANT_ID`, and `GEMINI_API_KEY` (renamed from `OPEN_AI_TOKEN`, `OPEN_AI_ASSISTANT_ID`, and `GENAI_API_KEY`). `!!trailer` reads `YOUTUBE_API_KEY` when that command runs. `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_KEY` are in `.env.example` and are not read yet.
+Startup requires `DISCORD_TOKEN`, `OPENAI_API_KEY`, `OPENAI_ASSISTANT_ID`, and `GEMINI_API_KEY` (renamed from `OPEN_AI_TOKEN`, `OPEN_AI_ASSISTANT_ID`, and `GENAI_API_KEY`). `!!trailer` reads `YOUTUBE_API_KEY` when that command runs. `DATABASE_URL` is read by `scripts/load_movielens.py` and `scripts/migrate_legacy.py` when those scripts open the pool. The bot still starts without it. `SUPABASE_URL` and `SUPABASE_KEY` are in `.env.example` and are still not read.
 
 The only login recorded in git is the Darwin run above. MovieLens paths resolve from the working directory, so starting the process outside the repo root makes `ml-100k/u.data` miss even when the token is set.
 
@@ -154,3 +154,9 @@ The only login recorded in git is the Darwin run above. MovieLens paths resolve 
 1. The extra `u.user` row and the four timestamp-`0` ratings came from an older script. Today's `add_user` is not the writer of user id `1`.
 2. The migration targets discord.py 2.5.2, the version recorded in the Darwin log. `requirements.txt` and `environment.yaml` pin that version.
 3. A later MovieLens load keeps the original GroupLens rows as the baseline, stores the four timestamp-`0` ratings apart from those baseline users, and repairs line 100000 of `u.data` from a fresh GroupLens copy.
+
+## 6. Load scripts
+
+`scripts/load_movielens.py` reads movies from `ml-100k/u.item` and the baseline ratings from a fresh GroupLens `u.data`. The default download is cached at `~/.cache/recommender_bot/ml-100k/u.data`. A local baseline row that does not match that copy stops the load. A local line that is not four fields is replaced by the same line number from the GroupLens copy. On this checkout that is line 100000: the GroupLens row is user 12, movie 203, rating 3, timestamp 879959583. The local line has seven fields and is not stored as its own rating. Movie 267 is titled `unknown` and has no year. The committed files are not rewritten.
+
+`scripts/migrate_legacy.py` loads each 6-field `u.user` row into `users` and each timestamp-`0` rating into `legacy_discord_ratings`. It does not load the 943 GroupLens user rows, SQLite `warns`, or `discord.log`. Run the MovieLens load first. Both scripts take `--dry-run`, print counts before and after, and refuse port 6543. Running them again does not duplicate the Discord user or the two identical timestamp-`0` rows.

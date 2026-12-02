@@ -535,3 +535,182 @@ async def count_table(model: type[Base]) -> int:
         return int(result.scalar_one())
 
     return await _write(operation)
+
+
+# asyncpg sends one bound parameter per column value. Postgres accepts
+# 65535 parameters in a statement. These caps stay under that limit.
+MOVIE_BATCH_LIMIT = 2000
+RATING_BATCH_LIMIT = 5000
+
+
+def _require_batch(rows: list[dict[str, object]], limit: int, label: str) -> None:
+    if len(rows) > limit:
+        raise ValueError(f"{label} accepts at most {limit} rows per call")
+
+
+async def upsert_movies(rows: list[dict[str, object]]) -> int:
+    """Insert or replace movies in one statement."""
+    if not rows:
+        return 0
+    _require_batch(rows, MOVIE_BATCH_LIMIT, "upsert_movies")
+
+    async def operation(session: AsyncSession) -> int:
+        stmt = pg_insert(Movie).values(rows)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[Movie.movie_id],
+            set_={
+                "title": stmt.excluded.title,
+                "year": stmt.excluded.year,
+                "genres": stmt.excluded.genres,
+                "imdb_url": stmt.excluded.imdb_url,
+            },
+        )
+        await session.execute(stmt)
+        return len(rows)
+
+    return await _write(operation)
+
+
+async def upsert_movielens_ratings(rows: list[dict[str, object]]) -> int:
+    """Insert or replace baseline ratings in one statement."""
+    if not rows:
+        return 0
+    _require_batch(rows, RATING_BATCH_LIMIT, "upsert_movielens_ratings")
+
+    async def operation(session: AsyncSession) -> int:
+        stmt = pg_insert(MovielensRating).values(rows)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[
+                MovielensRating.movielens_user_id,
+                MovielensRating.movie_id,
+            ],
+            set_={
+                "rating": stmt.excluded.rating,
+                "rated_at": stmt.excluded.rated_at,
+            },
+        )
+        await session.execute(stmt)
+        return len(rows)
+
+    return await _write(operation)
+
+
+async def count_movielens_users() -> int:
+    async def operation(session: AsyncSession) -> int:
+        result = await session.execute(
+            select(func.count(func.distinct(MovielensRating.movielens_user_id)))
+        )
+        return int(result.scalar_one())
+
+    return await _write(operation)
+
+
+async def list_movielens_ratings(movielens_user_id: int) -> list[tuple[int, Decimal]]:
+    async def operation(session: AsyncSession) -> list[tuple[int, Decimal]]:
+        result = await session.execute(
+            select(MovielensRating.movie_id, MovielensRating.rating)
+            .where(MovielensRating.movielens_user_id == movielens_user_id)
+            .order_by(MovielensRating.movie_id)
+        )
+        return [(int(movie_id), Decimal(rating)) for movie_id, rating in result.all()]
+
+    return await _write(operation)
+
+
+async def missing_movie_ids(movie_ids: list[int]) -> list[int]:
+    if not movie_ids:
+        return []
+
+    async def operation(session: AsyncSession) -> list[int]:
+        result = await session.execute(
+            select(Movie.movie_id).where(Movie.movie_id.in_(set(movie_ids)))
+        )
+        found = set(result.scalars().all())
+        return sorted(set(movie_ids) - found)
+
+    return await _write(operation)
+
+
+def _legacy_key(row: dict[str, object]) -> tuple[str, int, int, Decimal, int]:
+    rating = row["rating"]
+    if not isinstance(rating, (Decimal, int, float, str)):
+        raise TypeError("legacy rating must be a number")
+    return (
+        str(row["discord_user_id"]),
+        int(row["movielens_user_id"]),  # type: ignore[arg-type]
+        int(row["movie_id"]),  # type: ignore[arg-type]
+        _decimal(rating),
+        int(row["source_timestamp"]),  # type: ignore[arg-type]
+    )
+
+
+async def _count_legacy(
+    session: AsyncSession, key: tuple[str, int, int, Decimal, int]
+) -> int:
+    discord_user_id, movielens_user_id, movie_id, rating, source_timestamp = key
+    result = await session.execute(
+        select(func.count())
+        .select_from(LegacyDiscordRating)
+        .where(
+            LegacyDiscordRating.discord_user_id == discord_user_id,
+            LegacyDiscordRating.movielens_user_id == movielens_user_id,
+            LegacyDiscordRating.movie_id == movie_id,
+            LegacyDiscordRating.rating == rating,
+            LegacyDiscordRating.source_timestamp == source_timestamp,
+        )
+    )
+    return int(result.scalar_one())
+
+
+async def plan_legacy_discord_ratings(
+    rows: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], int]:
+    """Return copies still missing, and how many stored copies exceed the file.
+
+    The table has no unique key, because the old file stores the same movie
+    twice. Re-running inserts only the shortfall, and does not delete extras.
+    """
+
+    async def operation(
+        session: AsyncSession,
+    ) -> tuple[list[dict[str, object]], int]:
+        needed: dict[tuple[str, int, int, Decimal, int], int] = {}
+        for row in rows:
+            key = _legacy_key(row)
+            needed[key] = needed.get(key, 0) + 1
+        stored = {key: await _count_legacy(session, key) for key in needed}
+        pending: list[dict[str, object]] = []
+        seen: dict[tuple[str, int, int, Decimal, int], int] = {}
+        for row in rows:
+            key = _legacy_key(row)
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] > stored[key]:
+                pending.append(row)
+        extras = sum(max(0, stored[key] - count) for key, count in needed.items())
+        return pending, extras
+
+    return await _write(operation)
+
+
+async def insert_legacy_discord_ratings(rows: list[dict[str, object]]) -> int:
+    if not rows:
+        return 0
+
+    async def operation(session: AsyncSession) -> int:
+        for row in rows:
+            rating = row["rating"]
+            if not isinstance(rating, (Decimal, int, float, str)):
+                raise TypeError("legacy rating must be a number")
+            session.add(
+                LegacyDiscordRating(
+                    discord_user_id=str(row["discord_user_id"]),
+                    movielens_user_id=int(row["movielens_user_id"]),  # type: ignore[arg-type]
+                    movie_id=int(row["movie_id"]),  # type: ignore[arg-type]
+                    rating=_decimal(rating),
+                    source_timestamp=int(row["source_timestamp"]),  # type: ignore[arg-type]
+                )
+            )
+        await session.flush()
+        return len(rows)
+
+    return await _write(operation)
