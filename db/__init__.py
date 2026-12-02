@@ -21,7 +21,7 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import TypeVar
 
 from dotenv import load_dotenv
@@ -323,6 +323,29 @@ def _decimal(value: Decimal | int | float | str) -> Decimal:
     return Decimal(str(value))
 
 
+def discord_model_user(discord_user_id: str) -> str:
+    """Surprise user id for a Discord account.
+
+    MovieLens ids are the plain numbers 1 through 943. A Discord snowflake
+    is kept in its own namespace so it cannot collide with those ids.
+    """
+    return f"discord:{discord_user_id}"
+
+
+def normalize_discord_rating(value: Decimal | int | float | str) -> Decimal:
+    """One decimal place in the 0.5–5.0 range stored by ``ratings``."""
+    try:
+        number = Decimal(str(value))
+    except Exception as exc:
+        raise ValueError("rating is not a number") from exc
+    if not number.is_finite():
+        raise ValueError("rating is not a number")
+    quantized = number.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    if quantized < Decimal("0.5") or quantized > Decimal("5.0"):
+        raise ValueError("rating must be from 0.5 to 5.0")
+    return quantized
+
+
 async def upsert_discord_user(
     discord_user_id: str, display_name: str | None = None
 ) -> uuid.UUID:
@@ -345,6 +368,47 @@ async def upsert_discord_user(
         )
         result = await session.execute(stmt)
         return result.scalar_one()
+
+    return await _write(operation)
+
+
+async def ensure_discord_user(discord_user_id: str) -> uuid.UUID:
+    """Insert the account if it is missing. Does not set or clear display_name.
+
+    ``!!add_user`` is what fills display_name. Command logging calls this so
+    a ``ping`` can be stored without counting as registration.
+    """
+    seen_at = _now()
+
+    async def operation(session: AsyncSession) -> uuid.UUID:
+        stmt = (
+            pg_insert(User)
+            .values(
+                discord_user_id=discord_user_id,
+                display_name=None,
+                last_seen_at=seen_at,
+            )
+            .on_conflict_do_update(
+                index_elements=[User.discord_user_id],
+                set_={"last_seen_at": seen_at},
+            )
+            .returning(User.id)
+        )
+        result = await session.execute(stmt)
+        return result.scalar_one()
+
+    return await _write(operation)
+
+
+async def discord_user_is_registered(discord_user_id: str) -> bool:
+    """True when ``!!add_user`` or the legacy load has stored a display name."""
+
+    async def operation(session: AsyncSession) -> bool:
+        result = await session.execute(
+            select(User.display_name).where(User.discord_user_id == discord_user_id)
+        )
+        name = result.scalar_one_or_none()
+        return isinstance(name, str) and bool(name.strip())
 
     return await _write(operation)
 
@@ -712,5 +776,48 @@ async def insert_legacy_discord_ratings(rows: list[dict[str, object]]) -> int:
             )
         await session.flush()
         return len(rows)
+
+    return await _write(operation)
+
+
+async def movie_catalog() -> list[tuple[int, str]]:
+    async def operation(session: AsyncSession) -> list[tuple[int, str]]:
+        result = await session.execute(
+            select(Movie.movie_id, Movie.title).order_by(Movie.movie_id)
+        )
+        return [(int(movie_id), title) for movie_id, title in result.all()]
+
+    return await _write(operation)
+
+
+async def training_ratings() -> list[tuple[str, str, float]]:
+    """Baseline MovieLens rows plus in-range Discord ratings.
+
+    Legacy 8.0 and 9.0 rows are not included. Discord user ids are prefixed
+    so they are not trained as MovieLens user ids.
+    """
+
+    async def operation(session: AsyncSession) -> list[tuple[str, str, float]]:
+        baseline = await session.execute(
+            select(
+                MovielensRating.movielens_user_id,
+                MovielensRating.movie_id,
+                MovielensRating.rating,
+            )
+        )
+        rows = [
+            (str(user_id), str(movie_id), float(rating))
+            for user_id, movie_id, rating in baseline.all()
+        ]
+        discord_rows = await session.execute(
+            select(User.discord_user_id, Rating.movie_id, Rating.rating).join(
+                User, User.id == Rating.user_id
+            )
+        )
+        rows.extend(
+            (discord_model_user(str(discord_user_id)), str(movie_id), float(rating))
+            for discord_user_id, movie_id, rating in discord_rows.all()
+        )
+        return rows
 
     return await _write(operation)

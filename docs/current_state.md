@@ -160,3 +160,15 @@ The only login recorded in git is the Darwin run above. MovieLens paths resolve 
 `scripts/load_movielens.py` reads movies from `ml-100k/u.item` and the baseline ratings from a fresh GroupLens `u.data`. The default download is cached at `~/.cache/recommender_bot/ml-100k/u.data`. A local baseline row that does not match that copy stops the load. A local line that is not four fields is replaced by the same line number from the GroupLens copy. On this checkout that is line 100000: the GroupLens row is user 12, movie 203, rating 3, timestamp 879959583. The local line has seven fields and is not stored as its own rating. Movie 267 is titled `unknown` and has no year. The committed files are not rewritten.
 
 `scripts/migrate_legacy.py` loads each 6-field `u.user` row into `users` and each timestamp-`0` rating into `legacy_discord_ratings`. It does not load the 943 GroupLens user rows, SQLite `warns`, or `discord.log`. Run the MovieLens load first. Both scripts take `--dry-run`, print counts before and after, and refuse port 6543. Running them again does not duplicate the Discord user or the two identical timestamp-`0` rows.
+
+## 7. What the running bot reads and writes
+
+`!!add_user`, `!!add_rating`, `!!recommend`, and `!!trailer` read Postgres. `!!add_user` stores `discord_user_id` and `display_name`. A display name is what makes the account registered. `!!add_rating` writes `ratings` (0.5–5.0, one decimal place). A second rating for the same account and movie replaces the row. SVD is fit in memory from `movielens_ratings` plus those Discord ratings. Surprise ids for Discord accounts are `discord:{discord_user_id}`. The four timestamp-`0` ratings stay in `legacy_discord_ratings` and are not training rows.
+
+18 movie titles occur twice. The title lookup keeps the later movie id, which is what the old in-memory dict of `u.item` did. Both ids remain in `movies` and in the training rows.
+
+`!!recommend` calls OpenAI, then writes one `recommendations` row with `model = svd` and `score` set to the predicted rating. `!!chat` calls Gemini and does not write `recommendations`, because that table requires a movie id and chat does not name one.
+
+Every command that Discord.py actually runs writes `interaction_logs`: the qualified command name, guild id, channel id, `latency_ms` from `time.perf_counter()` around the handler, and status `ok`, `error`, or `rate_limited`. `llm_provider` is `openai` or `gemini` only when that call starts. The log does not store the message text. `discord.log` is still the same text log. A command that answers "please register" is status `ok`.
+
+SQLite `warns` and `!!archive` are unchanged. The blacklist methods in `cogs/owner.py` are still missing. `DATABASE_URL` is not required for the process to start. Without it, the recommend cog has no catalog and command rows are not written.

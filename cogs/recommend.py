@@ -1,16 +1,33 @@
+import logging
+import os
+import asyncio
+
+import discord
 import pandas as pd
 import requests
 from surprise import Dataset, Reader, SVD
-import discord
 from discord.ext import commands
 from fuzzywuzzy import process
-import os
 from openai import OpenAI
 from dotenv import load_dotenv
-import asyncio
 import google.generativeai as genai
 
+from db import (
+    discord_model_user,
+    discord_user_is_registered,
+    friendly_db_message,
+    get_discord_user,
+    insert_recommendation,
+    movie_catalog,
+    normalize_discord_rating,
+    training_ratings,
+    upsert_discord_rating,
+    upsert_discord_user,
+)
+
 load_dotenv()
+
+logger = logging.getLogger("discord_bot")
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 OPENAI_ASSISTANT_ID = os.getenv("OPENAI_ASSISTANT_ID")
@@ -26,100 +43,91 @@ client = OpenAI(
     api_key=OPENAI_API_KEY,
 )
 
+CATALOG_UNAVAILABLE = "The movie catalog is unavailable right now. Please try again in a moment."
+MODEL_NOT_LOADED = "The recommendation model is not loaded."
+
+
 # Main recommend COG class
 class Recommend(commands.Cog, name="recommend"):
     def __init__(self, bot) -> None:
         self.bot = bot
-
-        # Initialize data
-        self.data_file = 'ml-100k/u.data'
-        self.user_file = 'ml-100k/u.user'
-        self.item_file = 'ml-100k/u.item'
-
-        # Load data
-        self.user_id_mapping, self.username_mapping = self.load_users()
-        self.movie_titles = self.load_movie_titles()
-        self.data = self.load_data()
-
-        # Initialize and train model
+        self.movie_titles: dict[str, int] = {}
         self.algo = SVD()
-        self.retrain_model()
+        self._fitted = False
+        self.db_error: str | None = None
 
-    # Init function to load all registered users with the bot
-    def load_users(self):
-        if not os.path.exists(self.user_file):
-            return {}, {}
+    async def refresh(self) -> None:
+        """Load titles and ratings from Postgres and fit SVD again."""
+        catalog = await movie_catalog()
+        self.movie_titles = {title: movie_id for movie_id, title in catalog}
+        rows = await training_ratings()
+        await asyncio.to_thread(self._fit, rows)
+        self.db_error = None
 
-        column_names = ['user_id', 'age', 'gender', 'occupation', 'discord_username', 'discord_user_id']
-        user_data = pd.read_csv(self.user_file, delimiter='|', names=column_names)
-        id_mapping = {str(row['discord_user_id']): str(row['user_id']) for _, row in user_data.iterrows() if
-                      pd.notna(row['discord_user_id'])}
-        name_mapping = {row['discord_username']: str(row['user_id']) for _, row in user_data.iterrows() if
-                        pd.notna(row['discord_username'])}
-        return id_mapping, name_mapping
-
-    # Loads all movie titles from the data file
-    def load_movie_titles(self):
-        item_data = pd.read_csv(self.item_file, delimiter='|', encoding='ISO-8859-1',
-                                usecols=[0, 1], names=['movie_id', 'title'])
-        return dict(zip(item_data['title'], item_data['movie_id']))
-
-    # Loads all the data from the dataset
-    def load_data(self):
-        reader = Reader(line_format='user item rating timestamp', sep='\t', rating_scale=(1, 5))
-        return Dataset.load_from_file(self.data_file, reader=reader)
-
-    # Used to retrain the model when new data is added by users.
-    def retrain_model(self):
-        trainset = self.data.build_full_trainset()
-        self.algo.fit(trainset)
+    def _fit(self, rows: list[tuple[str, str, float]]) -> None:
+        if not rows:
+            self.algo = SVD()
+            self._fitted = False
+            return
+        frame = pd.DataFrame(rows, columns=["user", "item", "rating"])
+        reader = Reader(rating_scale=(0.5, 5.0))
+        data = Dataset.load_from_df(frame, reader)
+        self.algo = SVD()
+        self.algo.fit(data.build_full_trainset())
+        self._fitted = True
 
     # Function to add a user to the data
     async def add_user(self, discord_user):
         discord_user_id = str(discord_user.id)
         discord_username = discord_user.name
-
-        if discord_username in self.username_mapping:
-            return False, f"Discord username '{discord_username}' is already registered with ID {self.username_mapping[discord_username]}."
-
-        new_user_id = max([int(uid) for uid in self.user_id_mapping.values() if uid.isdigit()], default=0) + 1
-        self.user_id_mapping[discord_user_id] = str(new_user_id)
-        self.username_mapping[discord_username] = str(new_user_id)
-
-        # Format the new user data to match the existing structure of the u.user file
-        new_user_data = f"\n{new_user_id}|M|other|00000|{discord_username}|{discord_user_id}\n"
-
-        with open(self.user_file, 'a') as f:
-            f.write(new_user_data)
-
-        return True, f"Discord username '{discord_username}' added with ID {new_user_id}."
+        try:
+            if await discord_user_is_registered(discord_user_id):
+                return False, (
+                    f"Discord username '{discord_username}' is already registered."
+                )
+            await upsert_discord_user(discord_user_id, discord_username)
+        except Exception as exc:
+            logger.error("add_user failed: %s", type(exc).__name__)
+            return False, friendly_db_message(exc)
+        return True, f"Discord username '{discord_username}' registered."
 
     # Function to add a rating to a given movie name, requires a user to already be added to the database
     async def add_rating(self, discord_user, partial_movie_title: str, rating: float):
         discord_username = discord_user.name
-
-        if discord_username not in self.username_mapping:
-            return False, "Discord user not found. Please register first."
-
-        user_id = self.username_mapping[discord_username]
-
-        # Find the closest match for the movie title
-        closest_match = process.extractOne(partial_movie_title, self.movie_titles.keys(), score_cutoff=70)
-        print(closest_match[0])
-
-        if not closest_match:
-            return False, "No close match found for the movie title. Please try again."
-
-        movie_title, movie_id = closest_match[0], self.movie_titles[closest_match[0]]
-
-        with open(self.data_file, 'a') as f:
-            f.write(f"{user_id}\t{movie_id}\t{rating}\t0\n")
-
-        # Update the data and retrain the model
-        self.data = self.load_data()
-        self.retrain_model()
-
-        return True, f"Rating added for Discord user '{discord_username}' on movie '{movie_title}'."
+        discord_user_id = str(discord_user.id)
+        try:
+            if not await discord_user_is_registered(discord_user_id):
+                return False, "Discord user not found. Please register first."
+            if self.db_error:
+                return False, self.db_error
+            if not self.movie_titles:
+                return False, MODEL_NOT_LOADED
+            try:
+                stored = normalize_discord_rating(rating)
+            except ValueError:
+                return False, "Ratings must be between 0.5 and 5.0."
+            closest_match = process.extractOne(
+                partial_movie_title, self.movie_titles.keys(), score_cutoff=70
+            )
+            if not closest_match:
+                return False, "No close match found for the movie title. Please try again."
+            print(closest_match[0])
+            movie_title = closest_match[0]
+            movie_id = self.movie_titles[movie_title]
+            user = await get_discord_user(discord_user_id)
+            if user is None:
+                return False, "Discord user not found. Please register first."
+            await upsert_discord_rating(user.id, movie_id, stored)
+        except Exception as exc:
+            logger.error("add_rating failed: %s", type(exc).__name__)
+            return False, friendly_db_message(exc)
+        try:
+            await self.refresh()
+        except Exception as exc:
+            logger.error("retrain failed: %s", type(exc).__name__)
+        return True, (
+            f"Rating added for Discord user '{discord_username}' on movie '{movie_title}'."
+        )
 
     # Executes the discord command to add a user
     @commands.hybrid_command(
@@ -146,13 +154,19 @@ class Recommend(commands.Cog, name="recommend"):
     )
     async def recommend(self, ctx: commands.Context, *, partial_movie_name: str):
         discord_username = ctx.author.name
+        discord_user_id = str(ctx.author.id)
 
-        if discord_username not in self.username_mapping:
+        if self.db_error:
+            await ctx.send(self.db_error)
+            return
+        if not await discord_user_is_registered(discord_user_id):
             await ctx.send("Discord user not found. Please register first.")
             return
+        if not self.movie_titles or not self._fitted:
+            await ctx.send(MODEL_NOT_LOADED)
+            return
 
-        user_id = self.username_mapping[discord_username]
-
+        ctx.llm_provider = "openai"
         client = OpenAI(
             api_key=OPENAI_API_KEY,
         )
@@ -168,7 +182,7 @@ class Recommend(commands.Cog, name="recommend"):
         )
 
         # Start a run with the assistant
-        run = client.beta.threads.runs.create(
+        client.beta.threads.runs.create(
             thread_id=thread.id,
             assistant_id=OPENAI_ASSISTANT_ID,
         )
@@ -193,7 +207,15 @@ class Recommend(commands.Cog, name="recommend"):
             return
 
         movie_name, movie_id = closest_match[0], self.movie_titles[closest_match[0]]
-        prediction = self.algo.predict(str(user_id), str(movie_id))
+        prediction = self.algo.predict(discord_model_user(discord_user_id), str(movie_id))
+        user = await get_discord_user(discord_user_id)
+        if user is not None:
+            try:
+                await insert_recommendation(
+                    user.id, movie_id, "svd", score=prediction.est
+                )
+            except Exception as exc:
+                logger.error("recommendation insert failed: %s", type(exc).__name__)
 
         embed = discord.Embed(
             title=f"Closest match: '{movie_name}'",
@@ -217,6 +239,9 @@ class Recommend(commands.Cog, name="recommend"):
         description="Get the trailer for a movie enter the title.",
     )
     async def trailer(self, ctx: commands.Context, partial_movie_title: str):
+        if self.db_error:
+            await ctx.send(self.db_error)
+            return
         # Find the closest match for the movie title
         closest_match = process.extractOne(partial_movie_title, self.movie_titles.keys(), score_cutoff=70)
         if not closest_match:
@@ -266,6 +291,7 @@ class Recommend(commands.Cog, name="recommend"):
         if not (GEMINI_API_KEY or "").strip():
             await ctx.send("GEMINI_API_KEY is not set. Add it to .env and restart the bot.")
             return
+        ctx.llm_provider = "gemini"
         genai.configure(api_key=GEMINI_API_KEY)
 
         # Create the model
@@ -291,4 +317,11 @@ class Recommend(commands.Cog, name="recommend"):
 
 
 async def setup(bot) -> None:
-    await bot.add_cog(Recommend(bot))
+    cog = Recommend(bot)
+    try:
+        await cog.refresh()
+    except Exception as exc:
+        logger.error("recommend catalog failed: %s", type(exc).__name__)
+        cog.db_error = CATALOG_UNAVAILABLE
+        cog._fitted = False
+    await bot.add_cog(cog)

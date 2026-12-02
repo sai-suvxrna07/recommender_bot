@@ -12,6 +12,7 @@ import os
 import platform
 import random
 import sys
+import time
 
 import aiosqlite
 import discord
@@ -19,6 +20,7 @@ from discord.ext import commands, tasks
 from discord.ext.commands import Context
 from dotenv import load_dotenv
 
+from command_log import elapsed_ms, provider_for_log, status_for, write_command_log
 from database import DatabaseManager
 
 if not os.path.isfile(f"{os.path.realpath(os.path.dirname(__file__))}/config.json"):
@@ -140,6 +142,7 @@ class DiscordBot(commands.Bot):
         self.logger = logger
         self.config = config
         self.database = None
+        self._command_started: dict[int, float] = {}
 
     async def init_db(self) -> None:
         async with aiosqlite.connect(
@@ -224,6 +227,31 @@ class DiscordBot(commands.Bot):
             return
         await self.process_commands(message)
 
+    async def on_command(self, context: Context) -> None:
+        """Remember when this command started so the log can store latency_ms."""
+        self._command_started[id(context)] = time.perf_counter()
+
+    async def _log_command(self, context: Context, error: Exception | None) -> None:
+        """Write one interaction_logs row. A database failure does not change the reply."""
+        if context.command is None:
+            return
+        started = self._command_started.pop(id(context), None)
+        latency = None if started is None else elapsed_ms(started)
+        provider = provider_for_log(getattr(context, "llm_provider", None))
+        try:
+            await write_command_log(
+                discord_user_id=str(context.author.id),
+                command=context.command.qualified_name,
+                status=status_for(error),
+                guild_id=None if context.guild is None else str(context.guild.id),
+                channel_id=None if getattr(context, "channel", None) is None else str(context.channel.id),
+                latency_ms=latency,
+                error_code=None if error is None else type(error).__name__,
+                llm_provider=provider,
+            )
+        except Exception as exc:
+            self.logger.error("interaction log failed: %s", type(exc).__name__)
+
     async def on_command_completion(self, context: Context) -> None:
         """
         The code in this event is executed every time a normal command has been *successfully* executed.
@@ -241,6 +269,7 @@ class DiscordBot(commands.Bot):
             self.logger.info(
                 f"Executed {executed_command} command by {context.author} (ID: {context.author.id}) in DMs"
             )
+        await self._log_command(context, None)
 
     async def on_command_error(self, context: Context, error) -> None:
         """
@@ -249,6 +278,7 @@ class DiscordBot(commands.Bot):
         :param context: The context of the normal command that failed executing.
         :param error: The error that has been faced.
         """
+        await self._log_command(context, error)
         if isinstance(error, commands.CommandOnCooldown):
             minutes, seconds = divmod(error.retry_after, 60)
             hours, minutes = divmod(minutes, 60)
@@ -299,8 +329,9 @@ class DiscordBot(commands.Bot):
             raise error
 
 
-# Names that must be set before the process logs in. Database URLs are not
-# read yet. YOUTUBE_API_KEY is checked when !!trailer runs.
+# Names that must be set before the process logs in. DATABASE_URL is read
+# when a command is logged or the recommend cog loads its catalog.
+# YOUTUBE_API_KEY is checked when !!trailer runs.
 REQUIRED_ENV = (
     "DISCORD_TOKEN",
     "OPENAI_API_KEY",
